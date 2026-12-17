@@ -1,0 +1,76 @@
+/* Holed v4 additions: practice plan, putt source, mat camera thumbnail. Builds on ui.css tokens. */
+.tool-mat { position: relative; }
+.tool-tag {
+  position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%);
+  font: 800 12px/1 var(--text); letter-spacing: 0.06em; text-transform: uppercase;
+  background: var(--paper); padding: 7px 10px; border-radius: 999px; box-shadow: var(--shadow-lg, 0 8px 24px rgba(19,32,26,.16));
+  white-space: nowrap; pointer-events: none;
+}
+
+.plan-pill {
+  position: absolute;
+  left: calc(var(--sal) + var(--edge)); bottom: calc(var(--sab) + var(--edge));
+  height: 50px; padding: 0 20px 0 16px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 9px;
+  background: var(--paper); box-shadow: var(--shadow-lg, 0 8px 24px rgba(19,32,26,.16));
+  font: 800 15.5px/1 var(--text);
+  transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
+}
+.plan-pill svg { width: 19px; height: 19px; fill: none; stroke: var(--turf-ink); stroke-width: 2.6; stroke-linecap: round; }
+.plan-pill:active { transform: scale(0.96); }
+.app.rolling .plan-pill, .app.carded .plan-pill, .app.sheeted .plan-pill { opacity: 0; pointer-events: none; transform: translateY(10px); }
+.app.carded .coach, .app.sheeted .coach { opacity: 0; }
+/* leave room for the plan pill beside the prompt on narrow phones */
+@media (max-width: 520px) { .coach-pill { bottom: calc(var(--sab) + var(--edge) + 62px); } }
+
+.sheet {
+  position: absolute;
+  left: calc(var(--sal) + 10px); right: calc(var(--sar) + 10px); bottom: calc(var(--sab) + 10px);
+  max-width: 440px; margin: 0 auto;
+  background: var(--paper); border-radius: 30px; padding: 16px 16px 16px;
+  box-shadow: var(--shadow-lg, 0 18px 48px rgba(19,32,26,.22));
+  opacity: 0; visibility: hidden; transform: translateY(30px) scale(0.98);
+  transition: opacity 0.18s var(--ease), transform 0.28s var(--ease), visibility 0s linear 0.28s;
+}
+.sheet.open { opacity: 1; visibility: visible; transform: none; transition: opacity 0.2s var(--ease), transform 0.46s var(--spring), visibility 0s; }
+.sheet-top { display: flex; align-items: center; justify-content: space-between; margin: 2px 2px 14px 6px; }
+.sheet h2 { margin: 0; font: 600 italic 30px/1 var(--display); font-variation-settings: 'SOFT' 100, 'opsz' 96; letter-spacing: -0.02em; }
+.sheet-x { width: 44px; height: 44px; border-radius: 50%; background: var(--paper-2); font: 500 26px/1 var(--text); color: var(--ink-70); }
+.opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.opts.one { grid-template-columns: 1fr; }
+.opt-wide { grid-column: 1 / -1; }
+.opt {
+  min-height: 68px; border-radius: 20px; background: var(--paper-2);
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px;
+  padding: 0 18px; text-align: left; font: 800 17px/1.1 var(--text);
+  transition: background 0.18s, color 0.18s, transform 0.14s var(--ease);
+}
+.opt small { font: 700 12.5px/1.15 var(--text); color: var(--ink-70); }
+.opt:active { transform: scale(0.98); }
+.opt[aria-checked='true'] { background: var(--ink); color: #fff; }
+.opt[aria-checked='true'] small { color: rgba(255, 255, 255, 0.72); }
+.opt:disabled { opacity: 0.5; }
+.len { display: none; margin-top: 16px; padding: 0 4px; }
+.len.on { display: block; }
+.len-row { display: flex; align-items: baseline; justify-content: space-between; font: 700 15px/1 var(--text); }
+.len-row b { font: 700 44px/1 var(--display); font-variation-settings: 'SOFT' 50, 'opsz' 96; font-variant-numeric: tabular-nums lining-nums; }
+.len input[type='range'] { width: 100%; height: 44px; accent-color: var(--turf-ink); }
+.sheet-go { width: 100%; margin-top: 14px; }
+
+.thumb {
+  position: absolute;
+  top: calc(var(--sat) + var(--edge));
+  right: calc(var(--sar) + var(--edge) + var(--tool) + 12px);
+  width: 132px; height: 99px; border-radius: 18px; overflow: hidden;
+  background: #0d1612; border: 3px solid #f0b13a;
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(19,32,26,.2));
+  display: none; cursor: pointer;
+  transition: border-color 0.25s var(--ease);
+}
+.thumb.on { display: block; }
+.thumb.ready { border-color: var(--turf); }
+.thumb video, .thumb canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.app.rolling .thumb { opacity: 0.85; }
+
+/* the old gesture coach-mark only shows during a guided step */
+.coach:not([data-step]) .coach-fx { display: none; }

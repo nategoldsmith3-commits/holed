@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#bfe4ff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Holed</title>
+<meta name="claude:search" content="Holed is a putting practice app. Film or upload a video of your putts on a mat or practice green and it tracks the ball, measuring ball speed, start line, pace and stroke tempo, then shows a tracer replay and a session report with a shareable card and clip. Dark green editorial design with 3D practice greens behind it.">
+<meta name="description" content="Holed turns your indoor putting mat into any green: your real putt, measured by your phone, played out on a virtual green, with a verdict on read, start line and pace.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700;800&family=Fraunces:ital,opsz,wght,SOFT@0,9..144,500..800,0..100;1,9..144,500..800,0..100&display=swap">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="studio.css">
+<link rel="stylesheet" href="capture.css">
+</head>
+<body>
+<main id="app" class="app">
+  <canvas id="view" aria-label="Putting green"></canvas>
+
+  <header class="hud" id="hud">
+    <div class="hud-card">
+      <div class="hud-meta" id="hudMeta">Green 1 · putt 1 of 3</div>
+      <div class="hud-row">
+        <h1 class="hud-name" id="hudName">Holed</h1>
+        <div class="hud-dist" id="hudDistWrap"><span class="hud-num" id="hudDist">–</span><span class="hud-unit">ft</span></div>
+      </div>
+      <div class="hud-rise" id="hudRise"></div>
+    </div>
+  </header>
+
+  <div class="tools" id="tools" role="toolbar" aria-label="Green tools">
+    <button class="tool" id="btnRain" type="button" aria-pressed="false" aria-label="Rain">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2c2.9 3.7 5.4 6.9 5.4 10a5.4 5.4 0 0 1-10.8 0c0-3.1 2.5-6.3 5.4-10Z"/><path class="fill-soft" d="M9.4 14.3a2.7 2.7 0 0 0 2.6 2.6"/></svg>
+      <span class="pips" id="pips" aria-hidden="true"><i></i><i></i><i></i></span>
+    </button>
+    <button class="tool tool-mat" id="btnMat" type="button" aria-label="Putt source">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="12" rx="3"/><circle cx="12" cy="12.5" r="3.3"/><path d="M8.5 6.5 9.8 4.5h4.4l1.3 2"/></svg>
+      <span class="tool-tag" id="matName">Touch</span>
+    </button>
+    <button class="tool" id="btnSettings" type="button" aria-expanded="false" aria-controls="settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+    </button>
+  </div>
+
+  <div class="settings" id="settings" role="dialog" aria-label="Settings">
+    <div class="set-row">
+      <span class="set-label">Voice</span>
+      <div class="seg" data-key="voice" role="radiogroup" aria-label="Voice">
+        <button type="button" role="radio" data-v="on">On</button>
+        <button type="button" role="radio" data-v="off">Off</button>
+      </div>
+    </div>
+    <div class="set-row">
+      <span class="set-label">Sound</span>
+      <div class="seg" data-key="sound" role="radiogroup" aria-label="Sound">
+        <button type="button" role="radio" data-v="on">On</button>
+        <button type="button" role="radio" data-v="off">Off</button>
+      </div>
+    </div>
+    <button class="set-reset" id="btnReset" type="button">Reset stats</button>
+  </div>
+
+  <div class="title-card" id="titleCard" aria-hidden="true">
+    <div class="tc-meta" id="tcMeta"></div>
+    <div class="tc-name" id="tcName"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="coach" id="coach" aria-live="polite">
+    <div class="coach-fx" id="coachFx" aria-hidden="true"><span class="fx-ring"></span><span class="fx-ring r2"></span><span class="fx-dot"></span><span class="fx-trail"></span></div>
+    <div class="coach-pill">
+      <span class="coach-steps" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="coach-text" id="coachText">Tap your aim spot</span>
+    </div>
+  </div>
+
+  <div class="celebrate" id="celebrate" aria-hidden="true">
+    <span class="cel-burst"></span><span class="cel-burst b2"></span>
+    <div class="cel-word">Holed</div>
+    <div class="cel-sub" id="celSub"></div>
+  </div>
+
+  <section class="card" id="card" aria-label="Putt diagnosis">
+    <div class="card-head">
+      <span class="headline" id="cardHead"></span>
+      <div class="acc" id="acc"></div>
+    </div>
+    <div class="card-main">
+      <div class="sketch" id="sketch"></div>
+      <div class="rows" id="rows"></div>
+    </div>
+    <div class="insight" id="insight">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.8 11.9 8.1 18.2 10 11.9 11.9 10 18.2 8.1 11.9 1.8 10 8.1 8.1Z"/></svg>
+      <span id="insightText"></span>
+    </div>
+    <div class="actions">
+      <button class="btn btn-retry" id="btnRetry" type="button" aria-label="Retry this putt">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5"/><path d="M4.2 3.8v4.6h4.6"/></svg>
+        <span>Retry</span>
+      </button>
+      <button class="btn btn-ghost" id="btnGhost" type="button">
+        <span class="slope"><svg class="fall" id="fallArrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v10M3.8 8.6 8 12.8l4.2-4.2"/></svg><b id="slopeNum">0.0</b><small>%</small></span>
+        <span class="btn-sub">Ghost + rain</span>
+      </button>
+      <button class="btn btn-next" id="btnNext" type="button">
+        <span id="nextLabel">Next</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6.5 18.5 12 13 17.5"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <div class="thumb" id="thumb" aria-label="Mat camera"></div>
+
+  <button class="plan-pill" id="btnPlan" type="button" aria-label="Practice plan">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9M12 19V5M19 19v-7"/></svg>
+    <span id="planName">Mixed</span>
+  </button>
+
+  <section class="sheet" id="planSheet" aria-label="Practice plan">
+    <div class="sheet-top"><h2>Practice</h2><button class="sheet-x" type="button" aria-label="Close">&times;</button></div>
+    <div class="opts" role="radiogroup">
+      <button class="opt" type="button" role="radio" data-kind="mixed">Mixed<small>Adapts to you</small></button>
+      <button class="opt" type="button" role="radio" data-kind="lag">Lag<small>20–60 ft</small></button>
+      <button class="opt" type="button" role="radio" data-kind="makeable">Makeable<small>3–10 ft</small></button>
+      <button class="opt" type="button" role="radio" data-kind="length">Length<small>Pick a distance</small></button>
+    </div>
+    <div class="len" id="lenBox">
+      <div class="len-row"><span class="set-label">Distance</span><span><b id="lenVal">30</b> ft</span></div>
+      <input id="lenRange" type="range" min="3" max="60" step="1" value="30" aria-label="Putt length in feet">
+    </div>
+    <button class="btn btn-next sheet-go" id="planGo" type="button">Start</button>
+  </section>
+
+  <section class="sheet" id="srcSheet" aria-label="Putt source">
+    <div class="sheet-top"><h2>Your putts</h2><button class="sheet-x" type="button" aria-label="Close">&times;</button></div>
+    <div class="opts one">
+      <button class="opt" type="button" role="radio" id="srcLive" data-src="live">Film my putts<small id="srcLiveSub">Phone low behind the ball · instant report</small></button>
+      <button class="opt" type="button" role="radio" id="srcFile" data-src="file">Upload a video<small id="srcFileSub">Filmed from behind the ball, cup in view</small></button>
+      <button class="opt" type="button" role="radio" id="srcTouch" data-src="touch">Touch<small>No mat? Putt on screen</small></button>
+    </div>
+    <input id="fileIn" type="file" accept="video/*" hidden>
+  </section>
+
+  <div class="boot-error" id="bootError" role="alert"></div>
+</main>
+
+<script>
+  (function () {
+    var stub = /(^|[?&])stub(=|&|$)/.test(location.search.slice(1));
+    var bust = stub ? '?v=' + Date.now() : '';
+    var list = stub
+      ? ['sound.js', 'test/engine-stub.js', 'app.js']
+      : ['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js', 'sound.js', 'physics.js', 'levels.js', 'coach.js', 'plan.js', 'vision.js', 'track.js', 'share.js', 'capture.js', 'studio.js', 'engine.js', 'app.js'];
+    var H = (window.Holed = window.Holed || {});
+    H.loadErrors = [];
+    list.forEach(function (src) {
+      var s = document.createElement('script');
+      s.src = /^https?:/.test(src) ? src : src + bust;
+      s.async = false;
+      s.onerror = function () { if (['vision.js', 'share.js', 'capture.js'].indexOf(src) < 0) H.loadErrors.push(src); };
+      document.body.appendChild(s);
+    });
+  })();
+</script>
+</body>
+</html>
