@@ -305,12 +305,12 @@
   $('fileIn').onchange = async (e) => {
     const f = e.target.files && e.target.files[0]; e.target.value = '';
     if (!f) return;
-    closeSheets(); stopLive();
+    closeSheets(); stopLive(); closeHome();
     try {
       const ses = await H.studio.analyse(URL.createObjectURL(f));
-      if (!ses.putts.length) { noPutts(ses); return; }
-      H.studio.remember(ses); H.studio.open(ses, { onReplay: replayOnGreen, onClose: showHome });
-    } catch (err) { toast('Could not read that video', 4000); }
+      if (!ses.putts.length) { noPutts(ses); showHome(); return; }
+      H.studio.remember(ses, S.drill); H.studio.open(ses, { drill: S.drill, onReplay: replayOnGreen, onClose: showHome });
+    } catch (err) { toast('Could not read that video', 4000); showHome(); }
   };
   function playQueued() {
     if (S.source !== 'file' || !S.queue.length) return;
@@ -323,8 +323,8 @@
     closeSheets();
     if (recOK()) {
       stopLive();
-      try { await H.studio.record({ onReplay: replayOnGreen, onEmpty: noPutts, onClose: showHome }); }
-      catch (err) { toast('Camera blocked here. Open Holed in your phone’s browser over https.', 4500); }
+      try { await H.studio.record({ drill: S.drill, onReplay: replayOnGreen, onEmpty: (s) => { noPutts(s); showHome(); }, onClose: showHome }); }
+      catch (err) { toast('Camera blocked here. Open Holed in your phone’s browser over https.', 4500); showHome(); }
       return;
     }
     try {
@@ -370,13 +370,16 @@
   syncPlanUI(); syncSrcUI();
   nextPutt();
   // practice first: open on the home screen (film / upload / past sessions); the 3D greens sit behind it
+  // the drill picked on the home screen scores the next session
+  S.drill = 'free';
+  function closeHome() { if (S.home) { S.home.close(); S.home = null; } }
   function showHome() {
     if (!H.studio || /(^|[?&])nohome(=|&|$)/.test(location.search.slice(1))) return;
-    H.studio.home({
+    closeHome();
+    S.home = H.studio.home({
       filmNote: recOK() ? '' : 'Filming in the app needs your phone’s browser over https. Upload works everywhere.',
-      onFilm: (close) => { if (!recOK()) { toast('Open Holed on your phone to film. Or upload a video.', 3500); return; } close(); $('srcLive').onclick(); },
-      onUpload: (close) => { close(); $('fileIn').click(); },
-      onDrills: () => {},
+      onFilm: (close, drill) => { S.drill = drill; if (!recOK()) { toast('Open Holed on your phone to film. Or upload a video.', 3500); return; } closeHome(); $('srcLive').onclick(); },
+      onUpload: (close, drill) => { S.drill = drill; $('fileIn').click(); },
     });
   }
   showHome();

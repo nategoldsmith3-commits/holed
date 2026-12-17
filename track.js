@@ -686,7 +686,7 @@
         const m = ms[i];
         return {
           i: i + 1, tImpact: p.tImpact, heard: p.heard, tBack: p.tempo ? p.tImpact + p.tempo.tBack : null, tTop: p.tempo ? p.tImpact + p.tempo.tTop : null, tRest: p.tImpact + m.tRest,
-          v0: m.v0, v0Sim: Math.sqrt(2 * aEq * m.roll), startDeg: m.startDeg != null ? m.startDeg : null, lengthFt: m.length != null ? m.length / FT : null,
+          v0: m.v0, v0Sim: H.physics && H.physics.rollSpeed ? H.physics.rollSpeed({ stimp: matStimp }, m.roll) : Math.sqrt(2 * aEq * m.roll), startDeg: m.startDeg != null ? m.startDeg : null, lengthFt: m.length != null ? m.length / FT : null,
           rollFt: m.roll / FT, roll10Ft: (m.roll / FT) * (10 / matStimp),
           aheadFt: m.ahead != null ? m.ahead / FT : null, restAheadFt: m.restAhead != null ? m.restAhead / FT : null, rightCm: m.right != null ? m.right * 100 : null,
           atTarget: m.atTarget || null, stoppedBy: m.stoppedBy,

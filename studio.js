@@ -1,164 +1,286 @@
 /* Holed · studio.js
-   The session report: analyse a clip (upload or in-app recording), then show every putt on the real video with
-   its numbers, the session's patterns, and the share / replay actions.
-   H.studio.analyse(src, opts) -> session        (progress screen while track.js works)
-   H.studio.open(session, { onReplay })           (report screen)
-   H.studio.record({ onReplay })                   (in-app camera -> analyse -> report; needs H.capture) */
+   Everything around a practice session: the home screen (drills, film / upload, your sessions), the analysis
+   progress screen, and the report (each putt on the real video, its numbers, where every putt finished, what to
+   work on, share). Look: golf scorecard and green book. Paper, turf, ink, one flag red. No game.
+   H.studio.home(opts) · analyse(src, opts) · open(session, opts) · record(opts) · remember(session)          */
 (function (G) {
   'use strict';
   const H = (G.Holed = G.Holed || {});
-  const MPH = 2.23694;
-  const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
-  const sd = (a) => { if (a.length < 2) return null; const m = a.reduce((s, x) => s + x, 0) / a.length; return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)); };
-  const fmtDeg = (d) => (d == null ? '—' : Math.abs(d) < 0.05 ? '0.0°' : Math.abs(d).toFixed(1) + '° ' + (d > 0 ? 'L' : 'R'));
-  const fmtFt = (f) => (f == null ? '—' : Math.abs(f) < 0.25 ? 'Dead weight' : Math.abs(f).toFixed(1) + ' ft ' + (f > 0 ? 'past' : 'short'));
+  const MPH = 2.23694, CUP_R = 5.4, BALL_R = 2.13; // cm
 
-  // Words for one putt, used when share.js is not loaded.
+  const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+  const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
+  const sd = (a) => { if (a.length < 2) return null; const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)); };
+  const fmtDeg = (d) => (d == null ? '–' : Math.abs(d) < 0.05 ? '0.0°' : Math.abs(d).toFixed(1) + '° ' + (d > 0 ? 'L' : 'R'));
+  const fmtPace = (f) => (f == null ? '–' : (f >= 0 ? '+' : '−') + Math.abs(f).toFixed(1) + ' ft');
+  const fmtFt = (f) => (f == null ? '–' : Math.abs(f) < 0.25 ? 'dead weight' : Math.abs(f).toFixed(1) + ' ft ' + (f > 0 ? 'past' : 'short'));
+  const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ } } };
+
+  /* ---------------------------------------------------------------- drills */
+  // Real coaching drills, scored from measured putts. They work on a mat or on a practice green.
+  const LADDER = [3, 6, 9, 12];
+  const DRILLS = [
+    { id: 'free', name: 'Free practice', how: 'Any putts, any length. Every one measured.' },
+    { id: 'gate', name: 'Start-line gate', how: '5 putts from 4 to 8 ft. Start each inside 1° of your line.', n: 5, unit: 'inside 1°', ok: (p) => p.startDeg != null && Math.abs(p.startDeg) <= 1 },
+    { id: 'ladder', name: 'Pace ladder', how: 'No cup needed. Roll 4 putts to finish at 3, 6, 9 and 12 ft.', n: 4, unit: 'on distance', ok: (p, k) => { const t = LADDER[k % 4]; return p.rollFt != null && Math.abs(p.rollFt - t) <= 0.1 * t + 0.25; }, note: (p, k) => LADDER[k % 4] + ' ft: ' + (p.rollFt != null ? p.rollFt.toFixed(1) + ' ft' : '–') },
+    { id: 'lag', name: 'Lag zone', how: 'From 15 ft or more. Finish past the cup by no more than 18 inches.', n: 5, unit: 'in the zone', ok: (p) => (p.atTarget && p.atTarget.drops) || (p.aheadFt != null && p.aheadFt >= 0 && p.aheadFt <= 1.5 && Math.abs(p.rightCm || 0) <= 30) },
+    { id: 'tempo', name: 'Tempo 2 : 1', how: 'Back twice as long as through. Scores strokes from 1.8 to 2.3 : 1.', n: 5, unit: 'in rhythm', ok: (p) => !!p.tempo && p.tempo.ratio >= 1.8 && p.tempo.ratio <= 2.3 },
+    { id: 'streak', name: 'Pressure streak', how: 'From 4 ft. Hole 5 in a row. A miss starts the count again.', n: 5, unit: 'in a row', streak: true, ok: (p) => !!(p.atTarget && p.atTarget.drops) },
+  ];
+  const drillById = (id) => DRILLS.find((d) => d.id === id) || DRILLS[0];
+  function scoreDrill(d, s) {
+    if (!d || !d.ok) return null;
+    const hits = s.putts.map((p, k) => !!d.ok(p, k));
+    let run = 0, best = 0; hits.forEach((h) => { run = h ? run + 1 : 0; best = Math.max(best, run); });
+    const got = d.streak ? best : hits.filter(Boolean).length, need = d.n;
+    const pass = got >= need;
+    const line = got + ' of ' + (d.streak ? need : Math.max(need, s.putts.length)) + ' ' + d.unit;
+    const verdict = pass ? 'Passed. Move back a foot next time.' : d.streak ? 'Best run ' + best + '. Keep going.' : (need - got) + ' more to pass.';
+    return { hits, got, need, pass, line, verdict };
+  }
+
+  /* ---------------------------------------------------------------- words */
   function outcome(s, i) {
     if (H.share && H.share.outcome) return H.share.outcome(s, i);
     const p = s.putts[i], at = p.atTarget;
-    if (at && at.drops) return { headline: 'Holed it', sub: 'Start ' + fmtDeg(p.startDeg) + ' · ' + fmtFt(p.aheadFt), tone: 'made' };
+    if (at && at.drops) return { headline: 'Holed', sub: 'Start ' + fmtDeg(p.startDeg) + ', ' + fmtFt(p.aheadFt), tone: 'holed' };
     if (p.aheadFt != null && p.aheadFt < -0.3) return { headline: Math.abs(p.aheadFt).toFixed(1) + ' ft short', sub: 'Start ' + fmtDeg(p.startDeg), tone: 'miss' };
-    if (at) { const side = at.offsetCm > 0 ? 'right' : 'left'; return { headline: 'Missed ' + side + ' · ' + Math.abs(at.offsetCm).toFixed(0) + ' cm', sub: fmtFt(p.aheadFt) + ' · start ' + fmtDeg(p.startDeg), tone: 'miss' }; }
+    if (at) return { headline: 'Missed ' + (at.offsetCm > 0 ? 'right' : 'left') + ', ' + Math.abs(at.offsetCm).toFixed(0) + ' cm', sub: fmtFt(p.aheadFt) + ', start ' + fmtDeg(p.startDeg), tone: 'miss' };
     return { headline: (p.v0 * MPH).toFixed(1) + ' mph', sub: 'Start ' + fmtDeg(p.startDeg), tone: 'miss' };
   }
-
-  // What the session says, in a sentence or three: the pattern, not just the numbers.
+  // What the session says: the pattern and the one thing to work on, with the key figure.
   function patterns(s) {
     const P = s.putts, out = [];
     const st = P.map((p) => p.startDeg).filter((x) => x != null), ah = P.map((p) => p.aheadFt).filter((x) => x != null);
-    const meanSt = st.length ? st.reduce((a, b) => a + b, 0) / st.length : 0, sdSt = sd(st);
-    const meanAh = ah.length ? ah.reduce((a, b) => a + b, 0) / ah.length : 0, sdV = sd(P.map((p) => p.v0 * MPH));
+    const mSt = mean(st), sSt = sd(st), mAh = mean(ah), sAh = sd(ah);
     if (ah.length >= 2) {
-      if (meanAh > 1.5) out.push('Pace is your leak: these would finish ' + meanAh.toFixed(1) + ' ft past on average. Aim to die it 12–18 inches past.');
-      else if (meanAh < -0.5) out.push('Mostly short (' + Math.abs(meanAh).toFixed(1) + ' ft on average): give the hole a chance.');
-      else out.push('Good pace: averaging ' + fmtFt(meanAh) + '.');
+      if (sAh != null && sAh > 2) out.push(['Distance control', 'Finishes range from ' + fmtFt(Math.min(...ah)) + ' to ' + fmtFt(Math.max(...ah)) + '. Same stroke length, same speed: try the pace ladder.']);
+      else if (mAh > 1.5) out.push(['Pace', 'Averaging ' + mAh.toFixed(1) + ' ft past. Good putts die 12 to 18 inches past the hole.']);
+      else if (mAh < -0.4) out.push(['Pace', 'Averaging ' + Math.abs(mAh).toFixed(1) + ' ft short. A putt that stops short never drops.']);
+      else out.push(['Pace', 'Averaging ' + fmtFt(mAh) + '. That is the speed that holes the most putts.']);
     }
-    if (sdSt != null) {
-      if (sdSt > 1.5) out.push('Start line varies by ±' + sdSt.toFixed(1) + '°. At this length ±1° is the window: work on face control before the read.');
-      else if (Math.abs(meanSt) > 0.8) out.push('Start line is consistent but biased ' + fmtDeg(meanSt) + ': check your aim at address.');
-      else out.push('Start line is tight: ±' + sdSt.toFixed(1) + '°.');
+    if (sSt != null) {
+      if (sSt > 1.5) out.push(['Start line', 'Varies by ' + sSt.toFixed(1) + '° putt to putt. From 10 ft, 1° is about 5 cm at the hole: work on the face at impact before the read.']);
+      else if (Math.abs(mSt) > 0.8) out.push(['Start line', 'Consistent, but ' + fmtDeg(mSt) + ' on average. Check your aim at address.']);
+      else out.push(['Start line', 'Tight: within ' + sSt.toFixed(1) + '° of each other.']);
     }
     const tr = P.map((p) => p.tempo && p.tempo.ratio).filter(Boolean);
-    if (tr.length >= 2) { const m = tr.reduce((a, b) => a + b, 0) / tr.length; out.push('Tempo ' + m.toFixed(1) + ' : 1' + (sd(tr) < 0.25 ? ', very repeatable.' : ', varying stroke to stroke.') + (m > 2.4 ? ' Tour putters sit near 2 : 1; your backswing is long.' : '')); }
-    if (sdV != null && sdV > 0.35) out.push('Speed spread ' + sdV.toFixed(2) + ' mph between putts.');
+    if (tr.length >= 2) out.push(['Tempo', mean(tr).toFixed(1) + ' : 1' + (sd(tr) < 0.25 ? ', very repeatable.' : ', changing stroke to stroke.') + (mean(tr) > 2.4 ? ' A long, slow backswing: shorten it.' : '')]);
     return out;
   }
 
+  /* ---------------------------------------------------------------- the top-down plot */
+  // Every putt in green-book coordinates: right of the start-to-cup line and along it, in cm from the address.
+  function plotData(s) {
+    const P = s.putts.filter((p) => p.addrGround && p.ground && p.ground.length > 1);
+    if (!P.length) return null;
+    const A = [mean(P.map((p) => p.addrGround[0])), mean(P.map((p) => p.addrGround[1]))];
+    let T = s.targetGround;
+    if (!T) { const dx = mean(P.map((p) => p.ground[Math.min(10, p.ground.length - 1)][0] - p.addrGround[0])), dz = mean(P.map((p) => p.ground[Math.min(10, p.ground.length - 1)][1] - p.addrGround[1])), l = Math.hypot(dx, dz) || 1; T = [A[0] + (dx / l) * 3, A[1] + (dz / l) * 3]; }
+    const L = Math.hypot(T[0] - A[0], T[1] - A[1]), ux = (T[0] - A[0]) / L, uz = (T[1] - A[1]) / L;
+    const tf = (g) => [((g[0] - A[0]) * uz - (g[1] - A[1]) * ux) * 100, ((g[0] - A[0]) * ux + (g[1] - A[1]) * uz) * 100];
+    const r1 = (v) => Math.round(v * 10) / 10;
+    return {
+      L: r1(L * 100), cup: !!s.targetGround,
+      putts: P.map((p) => {
+        let pts = p.ground.map(tf); while (pts.length > 2 && pts[pts.length - 1][1] < pts[pts.length - 2][1]) pts.pop(); const step = Math.max(1, Math.ceil(pts.length / 24)); pts = pts.filter((q, k) => k % step === 0 || k === pts.length - 1);
+        const last = pts[pts.length - 1]; let fin = last, est = false;
+        const made = !!(p.atTarget && p.atTarget.drops);
+        if (made) fin = [0, L * 100];
+        else if (p.stoppedBy !== 'rest' && p.aheadFt != null && s.targetGround) {
+          const aF = L * 100 + p.aheadFt * 30.48;
+          // carry on along the line it was rolling: from where it crossed the cup to where it was last seen
+          const k = p.atTarget && last[1] > L * 100 + 10 ? (last[0] - p.atTarget.offsetCm) / (last[1] - L * 100) : last[0] / Math.max(1, last[1]);
+          if (aF > last[1] + 3) { fin = [last[0] + Math.max(-0.5, Math.min(0.5, k)) * (aF - last[1]), aF]; est = true; }
+        }
+        return { n: s.putts.indexOf(p) + 1, made, est, pts: pts.map((q) => [r1(q[0]), r1(q[1])]), fin: [r1(fin[0]), r1(fin[1])] };
+      }),
+    };
+  }
+  function plotSvg(pd, aspect, sel) {
+    if (!pd) return '';
+    const Lc = pd.L; let a0 = Lc - 150, a1 = Lc + 50, half = 45;
+    pd.putts.forEach((p) => { a1 = Math.max(a1, p.fin[1] + 28); half = Math.max(half, Math.abs(p.fin[0]) + 22); });
+    let w = 2 * half, h = a1 - a0;
+    if (w / h < aspect) w = h * aspect; else { const nh = w / aspect; a0 -= nh - h; h = nh; }
+    const x0 = -w / 2, o = [];
+    for (let a = Math.floor(a0 / 50) * 50, k = 0; a < a1; a += 50, k++) o.push(`<rect x="${x0}" y="${-(a + 50)}" width="${w}" height="50" fill="${Math.abs(Math.round(a / 50)) % 2 ? '#2b7636' : '#2e7d3a'}"/>`);
+    if (pd.cup) o.push(`<circle cx="0" cy="${-Lc}" r="${CUP_R + 0.9}" fill="#fff"/><circle cx="0" cy="${-Lc}" r="${CUP_R}" fill="#0e1210"/>`);
+    if (pd.cup && pd.putts.some((p) => p.made)) o.push(`<circle cx="0" cy="${-Lc}" r="${CUP_R + 4.5}" fill="none" stroke="#e8402a" stroke-width="1.6"/>`);
+    const order = pd.putts.map((p, k) => k).sort((a, b) => (a === sel) - (b === sel));
+    for (const k of order) {
+      const p = pd.putts[k], on = k === sel || sel == null, pts = p.pts.map((q) => q[0] + ',' + -q[1]).join(' '), last = p.pts[p.pts.length - 1];
+      const sw = k === sel ? 1.9 : 1.15, op = on ? 1 : 0.42;
+      o.push(`<g opacity="${op}"><polyline points="${pts}" fill="none" stroke="#fff" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      if (p.est) o.push(`<line x1="${last[0]}" y1="${-last[1]}" x2="${p.fin[0]}" y2="${-p.fin[1]}" stroke="#fff" stroke-width="${sw * 0.8}" stroke-dasharray="2.6 2.6" stroke-linecap="round"/>`);
+      if (!p.made) o.push(`<circle cx="${p.fin[0]}" cy="${-p.fin[1]}" r="${BALL_R * 1.25}" fill="${p.est ? 'none' : '#fff'}" stroke="${k === sel ? '#e8402a' : '#fff'}" stroke-width="${k === sel ? 1.3 : 0.9}"/>`);
+      o.push(`<text x="${p.fin[0] + (p.fin[0] >= 0 ? 4.5 : -4.5)}" y="${-p.fin[1] + 2.4}" text-anchor="${p.fin[0] >= 0 ? 'start' : 'end'}" font-size="7.2" font-weight="700" fill="#fff" font-family="Barlow Condensed, Arial Narrow, sans-serif">${p.n}</text></g>`);
+    }
+    const sx = x0 + w - 8 - 30.48, sy = -(a0 + 9);
+    o.push(`<path d="M${sx} ${sy - 2}v2h30.48v-2" fill="none" stroke="#fff" stroke-width=".7"/><text x="${sx + 15.24}" y="${sy - 4}" text-anchor="middle" font-size="5.6" font-weight="600" fill="#fff" font-family="Barlow, sans-serif">1 ft</text>`);
+    return `<svg viewBox="${x0} ${-a1} ${w} ${h}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Where each putt finished, seen from above">${o.join('')}</svg>`;
+  }
+  function mountPlot(box, pd, sel) {
+    const draw = () => { const r = box.getBoundingClientRect(); if (r.width && r.height) box.querySelector('.st-plot').innerHTML = plotSvg(pd, r.width / r.height, sel()); };
+    const ro = new ResizeObserver(draw); ro.observe(box); draw();
+    return { draw, stop: () => ro.disconnect() };
+  }
+  // A real session from the user's mat, used until they have their own.
+  const SAMPLE = { L: 325.3, cup: true, putts: [
+    { n: 1, made: false, est: true, pts: [[0, 36], [2, 82], [3, 128], [5, 170], [6, 207], [10, 248], [13, 277], [16, 308], [20, 335], [25, 360], [29, 382], [32, 385]], fin: [48, 450] },
+    { n: 2, made: false, est: true, pts: [[-1, 14], [-1, 56], [-1, 101], [0, 144], [1, 181], [2, 214], [3, 244], [6, 274], [9, 300], [13, 325], [18, 345], [23, 362], [24, 363]], fin: [36, 406] },
+    { n: 3, made: false, est: true, pts: [[-2, 11], [-4, 56], [-6, 103], [-8, 149], [-10, 189], [-13, 226], [-15, 257], [-16, 288], [-18, 317], [-20, 346], [-20, 349]], fin: [-28, 447] },
+    { n: 4, made: false, est: false, pts: [[1, 4], [-2, 42], [-4, 83], [-5, 119], [-7, 150], [-8, 176], [-9, 197], [-9, 213], [-9, 227], [-10, 236], [-9, 241], [-8, 243]], fin: [-8, 243] },
+  ] };
+
+  /* ---------------------------------------------------------------- history */
+  const HIST = 'holed.sessions.v1';
+  const history = () => store.get(HIST, []);
+  function remember(s, drillId) {
+    if (!s || !s.putts || !s.putts.length) return;
+    const P = s.putts, st = P.map((p) => p.startDeg).filter((x) => x != null), ah = P.map((p) => p.aheadFt).filter((x) => x != null), tr = P.map((p) => p.tempo && p.tempo.ratio).filter(Boolean);
+    const d = drillById(drillId), sc = scoreDrill(d, s);
+    const row = { at: Date.now(), n: P.length, made: P.filter((p) => p.atTarget && p.atTarget.drops).length, mph: +(mean(P.map((p) => p.v0)) * MPH).toFixed(2),
+      startSd: sd(st) != null ? +sd(st).toFixed(2) : null, paceFt: ah.length ? +mean(ah).toFixed(2) : null, tempo: tr.length ? +mean(tr).toFixed(2) : null,
+      lengthFt: P[0].lengthFt ? +P[0].lengthFt.toFixed(1) : null, stimp: s.matStimp || null, drill: d.id, drillLine: sc ? sc.line : null, plot: plotData(s) };
+    const h = history(); h.unshift(row); h.slice(3).forEach((r) => { delete r.plot; }); store.set(HIST, h.slice(0, 60));
+  }
+
+  /* ---------------------------------------------------------------- home */
+  function home(opts = {}) {
+    const root = el('section', 'studio st-home');
+    const h = history(), last = h.find((r) => r.plot);
+    const pd = last ? last.plot : SAMPLE, cap = last ? 'Last session · ' + last.n + ' putt' + (last.n === 1 ? '' : 's') + (last.lengthFt ? ' from ' + Math.round(last.lengthFt) + ' ft' : '') : 'Sample session · 4 putts from 11 ft on a mat';
+    let drill = store.get('holed.drill', 'free');
+    const when = (t) => { const days = Math.floor((Date.now() - t) / 864e5); return days < 1 ? 'Today' : days < 2 ? 'Yesterday' : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+    const rows = h.slice(0, 8).map((r) => `<tr><td>${when(r.at)}</td><td>${r.n}</td><td>${r.made ? '<i class="st-circ">' + r.made + '</i>' : '0'}</td><td>${r.startSd != null ? '±' + r.startSd.toFixed(1) + '°' : '–'}</td><td>${fmtPace(r.paceFt)}</td><td>${r.tempo != null ? r.tempo.toFixed(1) : '–'}</td></tr>`).join('');
+    root.innerHTML = `
+      <div class="st-field st-hero"><div class="st-plot"></div><p class="st-wm">HOLED</p><p class="st-cap">${cap}</p></div>
+      <div class="st-paper">
+        <p class="st-lede">Prop your phone low behind the ball with the cup in view. Holed measures the speed, start line, pace and tempo of every putt, on your mat or on the practice green.</p>
+        <div class="st-go"><button class="st-b st-ink" data-go="film" type="button"><i class="st-rec"></i>Film putts</button><button class="st-b st-line" data-go="upload" type="button">Upload a video</button></div>
+        <p class="st-note" data-note></p>
+        <h2 class="st-h2">Practice</h2>
+        <div class="st-drills" role="radiogroup" aria-label="Drill">${DRILLS.map((d) => `<button class="st-drill" role="radio" type="button" data-d="${d.id}" aria-checked="${d.id === drill}"><b>${d.name}</b><span>${d.how}</span></button>`).join('')}</div>
+        ${rows ? `<h2 class="st-h2">Your sessions</h2><div class="st-scroll"><table class="st-card"><thead><tr><th>Date</th><th>Putts</th><th>Holed</th><th>Line</th><th>Pace</th><th>Tempo</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+        <details class="st-setup"><summary>How to set up the phone</summary>
+          <svg viewBox="0 0 320 84" aria-hidden="true"><path d="M8 70H312" stroke="#0e1210" stroke-opacity=".3"/><rect x="20" y="40" width="12" height="28" rx="2.5" fill="none" stroke="#0e1210" stroke-width="2"/><path d="M33 50L58 44M33 60L58 66" stroke="#0e1210" stroke-opacity=".35"/><circle cx="82" cy="65" r="5" fill="#fff" stroke="#0e1210" stroke-width="1.5"/><path d="M90 66Q190 60 286 69" fill="none" stroke="#2e7d3a" stroke-width="2" stroke-dasharray="2 5"/><ellipse cx="292" cy="70" rx="12" ry="3" fill="#0e1210"/><path d="M292 68V18" stroke="#0e1210" stroke-width="1.5"/><path d="M292 18L312 23L292 28Z" fill="#e8402a"/></svg>
+          <ol><li>Phone on the ground, about a metre behind the ball, lens at ball height or a little above.</li><li>Point it down your line so the cup sits in the top half of the picture and the whole roll stays in view.</li><li>Film as many putts as you like in one go. Holed finds each one.</li></ol>
+        </details>
+      </div>`;
+    document.body.appendChild(root); void root.offsetWidth; root.classList.add('open');
+    const plot = mountPlot(root.querySelector('.st-hero'), pd, () => null);
+    const close = () => { plot.stop(); root.classList.remove('open'); setTimeout(() => root.remove(), 320); };
+    if (opts.filmNote) root.querySelector('[data-note]').textContent = opts.filmNote;
+    root.querySelectorAll('.st-drill').forEach((b) => b.onclick = () => { drill = b.dataset.d; store.set('holed.drill', drill); root.querySelectorAll('.st-drill').forEach((x) => x.setAttribute('aria-checked', String(x === b))); });
+    root.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => { const fn = { film: opts.onFilm, upload: opts.onUpload }[b.dataset.go]; if (fn) fn(close, drill); });
+    return { close };
+  }
+
   /* ---------------------------------------------------------------- progress */
-  const STEPS = [['Looking for putts', 'Finding every putt'], ['Measuring putt', 'Following the ball'], ['Calibrating', 'Calibrating the camera'], ['Finding the horizon', 'Finding the horizon'], ['Done', 'Building your report']];
+  const STEPS = [['Looking for putts', 'Finding every putt'], ['Measuring putt', 'Following the ball'], ['Calibrating', 'Measuring the camera'], ['Finding the horizon', 'Finding the horizon'], ['Done', 'Writing your report']];
   async function analyse(src, opts = {}) {
-    const root = el('section', 'studio studio-busy');
-    root.innerHTML = '<div class="st-busy"><p class="st-kicker">Holed · Analysis</p><h2 class="st-busy-h">Reading your putts</h2><ol class="st-steps"></ol><div class="st-bar"><i></i></div><p class="st-pct">0%</p></div>';
-    document.body.appendChild(root); requestAnimationFrame(() => root.classList.add('open'));
-    const ol = root.querySelector('.st-steps'); STEPS.forEach(([, t]) => ol.appendChild(el('li', '', '<span></span>' + t)));
-    const bar = root.querySelector('.st-bar i'), pct = root.querySelector('.st-pct');
+    const root = el('section', 'studio st-busy');
+    root.innerHTML = `<div class="st-field st-run"><p class="st-wm">HOLED</p><i class="st-hole"></i><i class="st-ball"></i></div>
+      <div class="st-paper"><p class="st-pct">0<small>%</small></p><p class="st-now">Opening the video</p><ol class="st-steps">${STEPS.map(([, t]) => '<li>' + t + '</li>').join('')}</ol></div>`;
+    document.body.appendChild(root); void root.offsetWidth; root.classList.add('open');
+    const pct = root.querySelector('.st-pct'), now = root.querySelector('.st-now'), lis = [...root.querySelectorAll('.st-steps li')];
     let stage = 0;
     const onProgress = (f, label) => {
-      bar.style.transform = 'scaleX(' + f.toFixed(3) + ')'; pct.textContent = Math.round(f * 100) + '%' + (label ? ' · ' + label : '');
+      root.style.setProperty('--p', f.toFixed(3)); pct.innerHTML = Math.round(f * 100) + '<small>%</small>'; if (label) now.textContent = label;
       const k = STEPS.findIndex(([key]) => label && label.indexOf(key) === 0); if (k > stage) stage = k;
-      [...ol.children].forEach((li, i) => { li.className = i < stage ? 'done' : i === stage ? 'now' : ''; });
+      lis.forEach((li, i) => { li.className = i < stage ? 'done' : i === stage ? 'now' : ''; });
     };
-    try {
-      const session = await H.track.analyse(src, Object.assign({}, opts, { onProgress }));
-      return session;
-    } finally { root.classList.remove('open'); setTimeout(() => root.remove(), 400); }
+    try { return await H.track.analyse(src, Object.assign({}, opts, { onProgress })); }
+    finally { root.classList.add('sunk'); setTimeout(() => { root.classList.remove('open'); setTimeout(() => root.remove(), 320); }, 450); }
   }
 
   /* ---------------------------------------------------------------- report */
   function open(s, opts = {}) {
-    const root = el('section', 'studio');
-    root.setAttribute('aria-label', 'Putt report');
-    const n = s.putts.length;
+    const root = el('section', 'studio st-report'), n = s.putts.length;
+    const d = drillById(opts.drill), sc = scoreDrill(d, s), pd = plotData(s), cam = s.camera || {};
+    const made = s.putts.filter((p) => p.atTarget && p.atTarget.drops).length;
+    const closest = s.putts.filter((p) => p.atTarget).map((p) => Math.abs(p.atTarget.offsetCm));
+    const v = s.putts.map((p) => p.v0 * MPH), st = s.putts.map((p) => p.startDeg).filter((x) => x != null);
     root.innerHTML = `
-      <header class="st-top"><div><p class="st-kicker">Session · ${n} putt${n === 1 ? '' : 's'}${s.matStimp ? ' · mat Stimp ' + s.matStimp.toFixed(1) : ''}</p></div><button class="st-x" type="button" aria-label="Close">&times;</button></header>
-      <div class="st-stage"><canvas class="st-canvas"></canvas><button class="st-replay" type="button" aria-label="Replay">Replay</button></div>
-      <nav class="st-pills" role="tablist"></nav>
-      <div class="st-body">
-        <h2 class="st-head"></h2><p class="st-sub"></p>
-        <div class="st-grid"></div>
-        <div class="st-actions"><button class="st-btn st-primary" data-act="clip" type="button">Share clip</button><button class="st-btn" data-act="card" type="button">Card</button><button class="st-btn" data-act="green" type="button">Play it on a green</button></div>
-        <section class="st-session"><h3>The pattern</h3><ul class="st-pat"></ul><div class="st-row"></div><button class="st-btn st-wide" data-act="all" type="button">Session card</button></section>
-        <p class="st-fine"></p>
+      <div class="st-stage"><canvas class="st-canvas"></canvas><button class="st-pill st-back" type="button">Close</button><button class="st-pill st-again" type="button">Replay</button></div>
+      <div class="st-holes" role="tablist"><span>Putt</span>${s.putts.map((p, i) => `<button type="button" role="tab" data-i="${i}" class="${(sc ? sc.hits[i] : p.atTarget && p.atTarget.drops) ? 'hit' : ''}"><b>${i + 1}</b></button>`).join('')}</div>
+      <div class="st-paper">
+        ${sc ? `<div class="st-drillres ${sc.pass ? 'pass' : ''}"><div><small>${d.name}</small><b>${sc.line}</b></div><span>${sc.verdict}</span></div>` : ''}
+        <h1 class="st-result"></h1><p class="st-sub"></p>
+        <div class="st-stats"></div>
+        <div class="st-go"><button class="st-b st-ink" data-act="clip" type="button">Share clip</button><button class="st-b st-line" data-act="card" type="button">Save card</button></div>
+        <button class="st-text" data-act="green" type="button">See this stroke on a sloped green</button>
+      </div>
+      ${pd ? `<div class="st-field st-where"><div class="st-plot"></div><p class="st-cap">Where they finished${pd.cup ? '' : ' (no cup found: lines run along your aim)'}. Hollow balls hit the end of the mat; shown where they would have stopped.</p></div>` : ''}
+      <div class="st-paper">
+        <h2 class="st-h2">What to work on</h2>
+        <ol class="st-notes">${patterns(s).map(([k, t]) => `<li><b>${k}</b>${t}</li>`).join('')}</ol>
+        <div class="st-scroll"><table class="st-card st-sum"><thead><tr><th>Putts</th><th>Holed</th><th>Closest</th><th>Speed ±</th><th>Line ±</th><th>Stimp</th></tr></thead>
+          <tbody><tr><td>${n}</td><td>${made ? '<i class="st-circ">' + made + '</i>' : '0'}</td><td>${closest.length ? Math.min(...closest).toFixed(0) + ' cm' : '–'}</td><td>${sd(v) != null ? sd(v).toFixed(2) : '–'}</td><td>${sd(st) != null ? sd(st).toFixed(1) + '°' : '–'}</td><td>${s.matStimp ? s.matStimp.toFixed(1) : '–'}</td></tr></tbody></table></div>
+        <button class="st-b st-line st-wide" data-act="all" type="button">Save session card</button>
+        <p class="st-fine">Camera ${cam.heightM ? Math.round(cam.heightM * 100) + ' cm up, tilted ' + (cam.pitchDeg || 0).toFixed(1) + '° (from the ' + (cam.tiltFrom || 'ball sizes') + ')' : 'calibrated from the ball'}. ${cam.scaleKnown ? 'Scale set from your putt length.' : 'Distances within about 5%.'} Speed is the ball's rolling speed leaving the putter.</p>
       </div>`;
-    document.body.appendChild(root); requestAnimationFrame(() => root.classList.add('open'));
+    document.body.appendChild(root); void root.offsetWidth; root.classList.add('open');
     const $ = (q) => root.querySelector(q), canvas = $('.st-canvas');
     const video = s.video.el || Object.assign(document.createElement('video'), { src: s.video.url || s.video.src, muted: true, playsInline: true });
     let cur = 0, pv = null;
+    const plot = pd ? mountPlot($('.st-where'), pd, () => cur) : null;
 
-    // pills
-    s.putts.forEach((p, i) => {
-      const o = outcome(s, i), b = el('button', 'st-pill ' + (o.tone || ''), String(i + 1));
-      b.type = 'button'; b.setAttribute('role', 'tab'); b.onclick = () => show(i); $('.st-pills').appendChild(b);
-    });
-    // session numbers
-    const v = s.putts.map((p) => p.v0 * MPH), st = s.putts.map((p) => p.startDeg).filter((x) => x != null);
-    const closest = s.putts.filter((p) => p.atTarget).map((p) => Math.abs(p.atTarget.offsetCm)); const made = s.putts.filter((p) => p.atTarget && p.atTarget.drops).length;
-    $('.st-row').innerHTML = [
-      ['Holed', made + '/' + n], ['Closest', closest.length ? Math.min(...closest).toFixed(0) + ' cm' : '—'],
-      ['Speed spread', sd(v) != null ? '±' + sd(v).toFixed(2) + ' mph' : '—'], ['Start spread', sd(st) != null ? '±' + sd(st).toFixed(1) + '°' : '—'],
-    ].map(([k, x]) => `<div><small>${k}</small><b>${x}</b></div>`).join('');
-    $('.st-pat').innerHTML = patterns(s).map((t) => '<li>' + t + '</li>').join('');
-    const cam = s.camera || {};
-    $('.st-fine').textContent = 'Measured from your video: camera ' + (cam.heightM ? Math.round(cam.heightM * 100) + ' cm high, tilt ' + (cam.pitchDeg || 0).toFixed(1) + '° from ' + (cam.tiltFrom || 'ball sizes') : 'calibrated from the ball') + '. ' + (cam.scaleKnown ? 'Scale set from your putt length.' : 'Distances ±5% unless you enter the putt length.');
-
-    function fitCanvas() {
-      const r = $('.st-stage').getBoundingClientRect(), dpr = Math.min(2, G.devicePixelRatio || 1);
-      canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
-    }
+    function fitCanvas() { const r = $('.st-stage').getBoundingClientRect(), dpr = Math.min(2, G.devicePixelRatio || 1); canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr); }
     function show(i) {
-      cur = i; [...$('.st-pills').children].forEach((b, k) => b.setAttribute('aria-selected', String(k === i)));
-      const p = s.putts[i], o = outcome(s, i);
-      $('.st-head').textContent = o.headline; $('.st-sub').textContent = o.sub || '';
-      $('.st-head').dataset.tone = o.tone || '';
-      const t = p.tempo;
-      $('.st-grid').innerHTML = [
-        ['Ball speed', (p.v0 * MPH).toFixed(1) + '<em>mph</em>', p.v0.toFixed(2) + ' m/s'],
-        ['Start line', fmtDeg(p.startDeg), p.atTarget ? Math.abs(p.atTarget.offsetCm).toFixed(0) + ' cm ' + (p.atTarget.offsetCm > 0 ? 'right' : 'left') + ' at the cup' : ''],
-        ['Pace', fmtFt(p.aheadFt), p.roll10Ft ? 'Rolls ' + p.roll10Ft.toFixed(1) + ' ft at Stimp 10' : ''],
-        ['Tempo', t ? t.ratio.toFixed(1) + '<em>: 1</em>' : '—', t ? t.backMs + ' / ' + t.downMs + ' ms, back / down' : ''],
-      ].map(([k, big, small]) => `<div class="st-stat"><small>${k}</small><b>${big}</b><span>${small}</span></div>`).join('');
+      cur = i; root.querySelectorAll('.st-holes button').forEach((b) => b.setAttribute('aria-selected', String(+b.dataset.i === i)));
+      const p = s.putts[i], o = outcome(s, i), t = p.tempo;
+      $('.st-result').textContent = o.headline.replace(' · ', ', '); $('.st-result').classList.toggle('holed', o.tone === 'holed');
+      $('.st-sub').textContent = (sc && d.note ? d.note(p, i) + ' · ' : '') + (o.sub || '');
+      $('.st-stats').innerHTML = [
+        ['Speed', (p.v0 * MPH).toFixed(1), 'mph', p.v0.toFixed(2) + ' m/s'],
+        ['Start line', fmtDeg(p.startDeg), '', p.atTarget ? Math.abs(p.atTarget.offsetCm).toFixed(0) + ' cm ' + (p.atTarget.offsetCm > 0 ? 'right' : 'left') + ' at the cup' : ''],
+        ['Pace', fmtPace(p.aheadFt), '', p.roll10Ft ? p.roll10Ft.toFixed(1) + ' ft on a Stimp 10' : ''],
+        ['Tempo', t ? t.ratio.toFixed(1) : '–', t ? ': 1' : '', t ? t.backMs + ' / ' + t.downMs + ' ms' : ''],
+      ].map(([k, big, unit, small]) => `<div><small>${k}</small><b>${big}<em>${unit}</em></b><span>${small}</span></div>`).join('');
+      if (plot) plot.draw();
       play();
     }
     function play() {
       if (pv && pv.stop) pv.stop(); fitCanvas();
-      if (H.share && H.share.preview) { pv = H.share.preview(canvas, s, cur, { video }); return; }
-      pv = fallbackPreview(canvas, s, cur, video);
+      pv = H.share && H.share.preview ? H.share.preview(canvas, s, cur, { video }) : fallbackPreview(canvas, s, cur, video);
     }
-    $('.st-replay').onclick = play;
-    $('.st-x').onclick = () => close();
+    root.querySelectorAll('.st-holes button').forEach((b) => b.onclick = () => show(+b.dataset.i));
+    $('.st-again').onclick = play;
+    $('.st-back').onclick = () => close();
     root.querySelectorAll('[data-act]').forEach((b) => b.onclick = async () => {
       const act = b.dataset.act;
       if (act === 'green') { close('green'); if (opts.onReplay) opts.onReplay(s.putts.slice(cur).concat(s.putts.slice(0, cur)), s); return; }
-      if (!H.share) { toastIn(root, 'Sharing is still loading'); return; }
+      if (!H.share) { toastIn(root, 'Sharing is still loading. Try again in a moment.'); return; }
       const label = b.textContent; b.disabled = true;
       try {
         if (act === 'clip') {
           if (pv && pv.stop) pv.stop();
-          const r = await H.share.renderClip(s, cur, { video, onProgress: (f) => { b.textContent = 'Rendering ' + Math.round(f * 100) + '%'; } });
+          const r = await H.share.renderClip(s, cur, { video, onProgress: (f) => { b.textContent = 'Making clip ' + Math.round(f * 100) + '%'; } });
           if (FRAMED) viewer(root, r.blob, 'video'); else await H.share.share(r.blob, 'holed-putt-' + (cur + 1) + (/mp4/.test(r.mime) ? '.mp4' : '.webm'), outcome(s, cur).headline + ' · measured with Holed');
         } else {
           const blob = await H.share.renderCard(s, act === 'all' ? 'all' : cur, { video });
           if (FRAMED) viewer(root, blob, 'image'); else await H.share.share(blob, act === 'all' ? 'holed-session.png' : 'holed-putt-' + (cur + 1) + '.png', 'Measured with Holed');
         }
-      } catch (e) { toastIn(root, 'Could not make that: ' + (e && e.message ? e.message : 'try again')); }
+      } catch (e) { toastIn(root, 'That did not work: ' + (e && e.message ? e.message : 'try again')); }
       b.textContent = label; b.disabled = false;
     });
-    function close(why) { if (pv && pv.stop) pv.stop(); root.classList.remove('open'); G.removeEventListener('resize', onResize); setTimeout(() => root.remove(), 380); if (why !== 'green' && opts.onClose) opts.onClose(); }
+    function close(why) { if (pv && pv.stop) pv.stop(); if (plot) plot.stop(); root.classList.remove('open'); G.removeEventListener('resize', onResize); setTimeout(() => root.remove(), 320); if (why !== 'green' && opts.onClose) opts.onClose(); }
     const onResize = () => play(); G.addEventListener('resize', onResize);
     show(0);
     return { close, show };
   }
+
   // Inside an embedding frame (a claude.ai link) downloads and the share sheet are blocked: show the result instead.
   const FRAMED = (() => { try { return G.self !== G.top; } catch (e) { return true; } })();
   function viewer(root, blob, kind) {
     const url = URL.createObjectURL(blob), v = el('div', 'st-viewer');
-    v.innerHTML = (kind === 'image' ? '<img alt="Your putt card">' : '<video playsinline controls loop></video>') +
-      '<p>' + (kind === 'image' ? 'Press and hold the card to save it to Photos.' : 'Your clip. Saving clips works in the full app on your phone.') + '</p><button class="st-btn" type="button">Done</button>';
+    v.innerHTML = (kind === 'image' ? '<img alt="Your putt card">' : '<video playsinline controls loop></video>') + '<p>' + (kind === 'image' ? 'Press and hold the card to save it.' : 'Saving clips works when Holed is opened on its own page.') + '</p><button class="st-b st-line" type="button">Done</button>';
     v.firstChild.src = url; root.appendChild(v);
     v.querySelector('button').onclick = () => { v.remove(); URL.revokeObjectURL(url); };
   }
-  function toastIn(root, msg) { const t = el('div', 'st-toast', msg); root.appendChild(t); setTimeout(() => t.remove(), 2600); }
+  function toastIn(root, msg) { const t = el('div', 'st-toast', ''); t.textContent = msg; root.appendChild(t); setTimeout(() => t.remove(), 2800); }
 
   // Minimal tracer on the real frames, for when share.js is absent.
   function fallbackPreview(canvas, s, i, video) {
@@ -168,9 +290,9 @@
       if (stopped) return;
       const W = canvas.width, Hh = canvas.height, vw = s.video.width, vh = s.video.height, k = Math.max(W / vw, Hh / vh), ox = (W - vw * k) / 2, oy = (Hh - vh * k) / 2;
       g.drawImage(video, ox, oy, vw * k, vh * k);
-      const now = video.currentTime, pts = p.path.filter((q) => q.t <= now);
-      if (pts.length > 1) { g.lineCap = 'round'; g.lineJoin = 'round'; for (const [w, c] of [[14, 'rgba(255,255,255,.18)'], [4, '#fff']]) { g.strokeStyle = c; g.lineWidth = w * (W / 1080) * 1.6; g.beginPath(); pts.forEach((q, j) => (j ? g.lineTo(ox + q.x * k, oy + q.y * k) : g.moveTo(ox + q.x * k, oy + q.y * k))); g.stroke(); } }
-      if (now >= t1) { video.pause(); return; }
+      const pts = p.path.filter((q) => q.t <= video.currentTime);
+      if (pts.length > 1) { g.lineCap = 'round'; g.lineJoin = 'round'; for (const [w, c] of [[12, 'rgba(255,255,255,.2)'], [3.5, '#fff']]) { g.strokeStyle = c; g.lineWidth = w * (W / 540); g.beginPath(); pts.forEach((q, j) => (j ? g.lineTo(ox + q.x * k, oy + q.y * k) : g.moveTo(ox + q.x * k, oy + q.y * k))); g.stroke(); } }
+      if (video.currentTime >= t1) { video.pause(); return; }
       raf = requestAnimationFrame(draw);
     };
     video.currentTime = t0; video.muted = true; video.play().then(() => { raf = requestAnimationFrame(draw); }).catch(() => {});
@@ -180,23 +302,24 @@
   /* ---------------------------------------------------------------- record (in-app camera) */
   async function record(opts = {}) {
     if (!(H.capture && H.capture.supported && H.capture.supported())) throw new Error('camera unavailable');
-    const root = el('section', 'studio studio-cam');
+    const d = drillById(opts.drill);
+    const root = el('section', 'studio st-camera');
     root.innerHTML = `<div class="st-cam"><video playsinline muted></video><div class="st-guide"></div></div>
-      <header class="st-top"><p class="st-kicker st-cam-info">Starting camera…</p><button class="st-x" type="button" aria-label="Close">&times;</button></header>
-      <footer class="st-cam-bar"><p class="st-cam-tip">Phone low behind the ball, cup in the upper half. Hit as many putts as you like.</p><button class="st-rec" type="button" aria-label="Record"><i></i></button><p class="st-cam-time">0:00</p></footer>`;
-    document.body.appendChild(root); requestAnimationFrame(() => root.classList.add('open'));
+      <div class="st-cam-top"><button class="st-pill st-back" type="button">Close</button><p class="st-cam-info">Starting camera</p></div>
+      <div class="st-cam-bar"><p class="st-cam-tip">${d.id === 'free' ? 'Hit as many putts as you like.' : d.name + ': ' + d.how}</p><button class="st-recbtn" type="button" aria-label="Record"><i></i></button><p class="st-cam-time">0:00</p></div>`;
+    document.body.appendChild(root); void root.offsetWidth; root.classList.add('open');
     const $ = (q) => root.querySelector(q);
-    if (H.capture.askMotion) { try { await H.capture.askMotion(); } catch (e) { /* tilt optional */ } }
+    if (H.capture.askMotion) { try { await H.capture.askMotion(); } catch (e) { /* tilt is optional */ } }
     let cam;
     try { cam = await H.capture.start($('video'), { onStatus: (m) => { $('.st-cam-info').textContent = m; } }); }
     catch (e) { root.remove(); throw e; }
     const inf = cam.info || {};
-    $('.st-cam-info').textContent = (inf.frameRate ? Math.round(inf.frameRate) + ' fps · ' : '') + (inf.height ? Math.min(inf.width, inf.height) + 'p' : '');
+    $('.st-cam-info').textContent = [inf.frameRate ? Math.round(inf.frameRate) + ' fps' : '', inf.height ? Math.min(inf.width, inf.height) + 'p' : ''].filter(Boolean).join(' · ');
     if (H.capture.guide) H.capture.guide($('.st-guide'), cam);
     let rec = false, tStart = 0, timer = 0;
-    const done = (fn) => { clearInterval(timer); try { cam.close(); } catch (e) { /* closed */ } root.classList.remove('open'); setTimeout(() => root.remove(), 380); fn && fn(); };
-    $('.st-x').onclick = () => done(opts.onClose);
-    $('.st-rec').onclick = async () => {
+    const done = (fn) => { clearInterval(timer); try { cam.close(); } catch (e) { /* closed */ } root.classList.remove('open'); setTimeout(() => root.remove(), 320); if (fn) fn(); };
+    $('.st-back').onclick = () => done(opts.onClose);
+    $('.st-recbtn').onclick = async () => {
       if (!rec) {
         rec = true; root.classList.add('recording'); cam.record(); tStart = Date.now();
         timer = setInterval(() => { const sec = Math.floor((Date.now() - tStart) / 1000); $('.st-cam-time').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }, 250);
@@ -205,57 +328,11 @@
       rec = false; root.classList.remove('recording');
       const r = await cam.stop();
       done();
-      const url = URL.createObjectURL(r.blob);
-      const s = await analyse(url, { tiltDeg: r.tiltDeg, fps: r.fps });
+      const s = await analyse(URL.createObjectURL(r.blob), { tiltDeg: r.tiltDeg, fps: r.fps });
       if (!s.putts.length) { if (opts.onEmpty) opts.onEmpty(s); return; }
-      remember(s); open(s, opts);
+      remember(s, d.id); open(s, opts);
     };
   }
 
-  /* ---------------------------------------------------------------- home + history */
-  const HIST = 'holed.sessions.v1';
-  function history() { try { return JSON.parse(localStorage.getItem(HIST) || '[]'); } catch (e) { return []; } }
-  // keep a small summary of each session (never the video) so progress shows over weeks
-  function remember(s) {
-    if (!s || !s.putts || !s.putts.length) return;
-    const P = s.putts, st = P.map((p) => p.startDeg).filter((x) => x != null), ah = P.map((p) => p.aheadFt).filter((x) => x != null);
-    const row = { at: Date.now(), n: P.length, made: P.filter((p) => p.atTarget && p.atTarget.drops).length, mph: +(P.reduce((a, p) => a + p.v0, 0) / P.length * MPH).toFixed(2),
-      startSd: sd(st) != null ? +sd(st).toFixed(2) : null, startMean: st.length ? +(st.reduce((a, b) => a + b, 0) / st.length).toFixed(2) : null,
-      paceFt: ah.length ? +(ah.reduce((a, b) => a + b, 0) / ah.length).toFixed(2) : null, lengthFt: P[0].lengthFt ? +P[0].lengthFt.toFixed(1) : null,
-      tempo: (() => { const t = P.map((p) => p.tempo && p.tempo.ratio).filter(Boolean); return t.length ? +(t.reduce((a, b) => a + b, 0) / t.length).toFixed(2) : null; })(), stimp: s.matStimp || null };
-    try { const h = history(); h.unshift(row); localStorage.setItem(HIST, JSON.stringify(h.slice(0, 60))); } catch (e) { /* private mode: no history */ }
-  }
-  function home(opts = {}) {
-    const root = el('section', 'studio st-home');
-    const h = history();
-    const when = (t) => { const d = new Date(t), days = Math.floor((Date.now() - t) / 864e5); return days < 1 ? 'Today' : days < 2 ? 'Yesterday' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
-    const rows = h.slice(0, 6).map((r) => `<li><span>${when(r.at)}</span><b>${r.n} putt${r.n === 1 ? '' : 's'}${r.lengthFt ? ' · ' + Math.round(r.lengthFt) + ' ft' : ''}</b><em>${r.startSd != null ? '±' + r.startSd.toFixed(1) + '° line' : ''}${r.paceFt != null ? ' · ' + fmtFt(r.paceFt) : ''}</em></li>`).join('');
-    root.innerHTML = `
-      <div class="st-home-in">
-        <p class="st-mark">Holed</p>
-        <h1 class="st-home-h">Every putt, measured.</h1>
-        <p class="st-home-p">Film your putting on a mat or a practice green. Holed tracks the ball and tells you speed, start line, pace and tempo, with a replay you can send.</p>
-        <figure class="st-how" aria-label="How to film">
-          <svg viewBox="0 44 320 92" role="img" aria-hidden="true"><path d="M10 128 L310 128" stroke="currentColor" stroke-opacity=".25"/><path d="M10 128 Q160 112 300 128" fill="none" stroke="var(--turf)" stroke-width="2" stroke-dasharray="2 5"/>
-          <rect x="22" y="96" width="14" height="30" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M36 106 L60 100 M36 116 L60 122" stroke="currentColor" stroke-opacity=".4"/>
-          <circle cx="84" cy="122" r="5.5" fill="#fff"/><ellipse cx="282" cy="128" rx="13" ry="3.5" fill="currentColor"/><path d="M282 126 V64" stroke="currentColor" stroke-width="1.6"/><path d="M282 64 L304 70 L282 76 Z" fill="var(--flag)"/>
-          <text x="29" y="88" text-anchor="middle">phone</text><text x="84" y="108" text-anchor="middle">ball</text><text x="282" y="54" text-anchor="middle">cup</text></svg>
-          <figcaption>Phone on the ground about a metre behind the ball, looking at the cup. Keep the whole roll in view.</figcaption>
-        </figure>
-        <div class="st-home-go">
-          <button class="st-btn st-primary" data-go="film" type="button">Film a session</button>
-          <button class="st-btn" data-go="upload" type="button">Upload a video</button>
-        </div>
-        <p class="st-home-note" data-note></p>
-        ${rows ? `<section class="st-hist"><h3>Your sessions</h3><ul>${rows}</ul></section>` : ''}
-        <button class="st-link" data-go="drills" type="button">Green-reading drills on 3D greens</button>
-      </div>`;
-    document.body.appendChild(root); requestAnimationFrame(() => root.classList.add('open'));
-    const close = () => { root.classList.remove('open'); setTimeout(() => root.remove(), 380); };
-    if (opts.filmNote) root.querySelector('[data-note]').textContent = opts.filmNote;
-    root.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => { const go = b.dataset.go; const fn = { film: opts.onFilm, upload: opts.onUpload, drills: opts.onDrills }[go]; if (go === 'drills') close(); if (fn) fn(close); });
-    return { close };
-  }
-
-  H.studio = { analyse, open, record, outcome, patterns, home, remember, history };
+  H.studio = { analyse, open, record, outcome, patterns, home, remember, history, plotData, DRILLS, scoreDrill };
 })(typeof window !== 'undefined' ? window : globalThis);

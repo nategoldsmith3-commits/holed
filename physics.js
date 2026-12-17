@@ -18,8 +18,17 @@
   const K_CAP = Math.sqrt(G / (2 * R));
   const MU_SKID = 0.25;
   const FRINGE_W = 0.6, M_FRINGE = 3.5, M_ROUGH = 14, M_SAND = 8;
-  const LIP_PULL = 4.0;          // m/s² toward the cup centre while the ball rides over the hole
-  const LIP_RAD = 0.55, LIP_TAN = 0.9;
+  const ROLL_K = 0.08;           // s⁻¹: rolling resistance a(v) = a0 + k·v (hole.rollK overrides)
+  const V_REF = 1.8288;          // 6 ft/s: the speed that defines Stimp
+  const SKID_FRAC = 0.15;        // the first ~15 % of a putt's rolling distance is a skid
+  const SKID_BREAK = 0.6;        // break response at the very start of the skid (ramps to 1 by the end of it)
+  const LIP_PULL = 7.0;          // m/s² toward the cup centre for a ball with its centre on the rim; scales with the overhang
+  const RIM_KEEP = 0.45;         // fraction of radial speed kept after a head-on hit on the far rim
+  const RIM_TAN = 0.97;          // tangential speed kept after a rim hit
+  const LIP_IN_TURN = 0.1;       // rad: a holed putt bent more than this by the lip counts as a lip-in (8 deg)
+  const LIP_OUT_TURN = 0.05;     // rad: a missed putt bent more than this over the lip counts as a lip-out (about 3 deg)
+  const HORSESHOE_TURN = 2.0;    // rad: bent this far around the cup (115 deg) = horseshoe
+  const GRAIN_A = 0.12;          // m/s² per unit grain strength, at rest; fades with speed
   const TIP_IN = 0.0035;         // a ball coming to rest this close outside the rim tips in
   const BAR_R = 0.03;            // spinner bar half thickness
   const SLIDER_D = 0.12;         // slider block depth
@@ -29,7 +38,40 @@
   const RAMP_EDGE = 0.2;         // lateral soft edge of a ramp band
   const MAX_NODES = 1.2e6;
 
-  const afFor = (stimp) => (1.8288 * 1.8288) / (2 * (stimp || 10) * FT);
+  // legacy constant-deceleration equivalent (the mean deceleration over a Stimp roll); other modules use it for rough sizing
+  const afFor = (stimp) => (V_REF * V_REF) / (2 * (stimp || 10) * FT);
+  // distance a ball released at v stops in under a(v) = a0 + k·v
+  function stopDist(v, a0, k) {
+    if (!(k > 0)) return (v * v) / (2 * a0);
+    const x = (k * v) / a0;
+    if (x < 1e-3) return (v * v) / (2 * a0) * (1 - (2 * x) / 3 + x * x / 2);
+    return v / k - (a0 / (k * k)) * Math.log(1 + x);
+  }
+  // a0 such that a ball released at 6 ft/s on flat ground rolls exactly `stimp` feet
+  const a0Cache = {};
+  function rollA0(stimp, k) {
+    stimp = stimp || 10; k = k == null ? ROLL_K : k;
+    const key = stimp + '|' + k;
+    if (a0Cache[key]) return a0Cache[key];
+    const S = stimp * FT;
+    let lo = 1e-4, hi = 10;
+    for (let i = 0; i < 80; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (stopDist(V_REF, mid, k) > S) lo = mid; else hi = mid; // more a0 -> shorter roll
+    }
+    return (a0Cache[key] = 0.5 * (lo + hi));
+  }
+  const holeK = (hole) => (hole && hole.rollK != null ? +hole.rollK : ROLL_K);
+  // speed that rolls `d` metres on flat ground (flat ground, mat friction 1)
+  function rollSpeed(hole, d) {
+    const k = holeK(hole), a0 = rollA0(hole && hole.stimp, k);
+    let lo = 0, hi = 40;
+    for (let i = 0; i < 50; i++) { const mid = 0.5 * (lo + hi); if (stopDist(mid, a0, k) < d) lo = mid; else hi = mid; }
+    return 0.5 * (lo + hi);
+  }
+  const rollDist = (hole, v) => { const k = holeK(hole); return stopDist(v, rollA0(hole && hole.stimp, k), k); };
+  // launch speed that still arrives with vEnd after d metres of flat roll
+  const launchSpeed = (hole, vEnd, d) => rollSpeed(hole, rollDist(hole, vEnd) + d);
   const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
   // ---- polygon helpers (pts as [[x, y], ...]) ----------------------------------------------
@@ -317,6 +359,10 @@
       segs, nSeg, posts, nPost, cells, cnx, cny, cs, cx0: gx0, cy0: gy0,
       movers, tunnels,
       af: afFor(hole.stimp),
+      k: holeK(hole), a0: rollA0(hole.stimp, holeK(hole)),
+      skidBreak: hole.skidBreak == null ? SKID_BREAK : +hole.skidBreak,
+      skidFrac: hole.skidFrac == null ? SKID_FRAC : +hole.skidFrac,
+      grain: hole.grain && hole.grain.strength ? { gx: Math.cos(hole.grain.dir || 0) * hole.grain.strength, gy: Math.sin(hole.grain.dir || 0) * hole.grain.strength } : null,
       cupX: hole.cup ? hole.cup[0] : 0, cupY: hole.cup ? hole.cup[1] : 0,
     };
   }
@@ -365,12 +411,14 @@
     const events = [];
     for (let i = 0; i < 48; i++) events.push({ type: '', speed: 0, x: 0, y: 0 });
     const w = {
-      hole, st, kind: st.kind, stimp: hole.stimp || 10, af: st.af,
+      hole, st, kind: st.kind, stimp: hole.stimp || 10, af: st.af, a0: st.a0, k: st.k,
       skid: !!((opts && opts.skid) || hole.skid),
       cx: st.cupX, cy: st.cupY, noCup: false,
       ball: { x: 0, y: 0, vx: 0, vy: 0, px: 0, py: 0, hidden: false },
       state: 'rest', time: 0, acc: 0, rollT: 0,
       inCup: false, lipped: false, tipIn: false, speedAtCup: 0,
+      z: 0, vz: 0, rimLive: true, rimHit: false, rimPass: false, lipSeen: false, turn: 0, entrySpeed: 0, pvx: 0, pvy: 0,
+      skidLen: 0, skidS: 0,
       skidV: 0, tunnelT: -1, tunnelSpeed: 0, tunnelIdx: -1, tunnelCool: 0,
       inSand: false, contacts: 0,
       lastInX: 0, lastInY: 0,
@@ -385,7 +433,7 @@
     const b = w.ball;
     b.x = b.px = x; b.y = b.py = y; b.vx = b.vy = 0; b.hidden = false;
     w.lastInX = x; w.lastInY = y;
-    w.state = 'rest'; w.tunnelT = -1; w.inCup = false; w.inSand = false;
+    w.state = 'rest'; w.tunnelT = -1; w.inCup = false; w.inSand = false; w.z = 0; w.vz = 0;
   }
   function ev(w, type, speed) {
     if (w.nev >= w.events.length) return;
@@ -399,6 +447,8 @@
     b.px = b.x; b.py = b.y; b.hidden = false;
     w.state = speed > 0 ? 'rolling' : 'rest';
     w.rollT = 0; w.inCup = false; w.lipped = false; w.tipIn = false; w.speedAtCup = 0;
+    w.z = 0; w.vz = 0; w.rimHit = false; w.rimPass = false; w.lipSeen = false; w.turn = 0; w.entrySpeed = 0;
+    w.skidS = 0; w.skidLen = w.skid ? 0 : w.st.skidFrac * stopDist(speed, w.a0, w.k);
     w.tunnelT = -1; w.tunnelCool = 0; w.contacts = 0;
     w.skidV = w.skid ? speed * (5 / 7) : 0;
     w.inSand = false;
@@ -426,7 +476,10 @@
     }
     if (w.tunnelCool > 0) w.tunnelCool -= DT;
     const sp = Math.hypot(b.vx, b.vy);
-    const n = sp * DT > 0.01 ? Math.ceil((sp * DT) / 0.01) : 1;
+    // fine steps near the cup, where the rim contact window is only a few millimetres wide
+    let lim = 0.01;
+    if (!w.noCup) { const cdx = b.x - w.cx, cdy = b.y - w.cy; if (cdx * cdx + cdy * cdy < 0.0064) lim = 0.0012; }
+    const n = sp * DT > lim ? Math.ceil((sp * DT) / lim) : 1;
     const h = DT / n;
     for (let k = 0; k < n; k++) {
       sub(w, h);
@@ -448,21 +501,44 @@
     const b = w.ball, st = w.st;
     gradSt(st, b.x, b.y, w);
     const m = fricSt(st, b.x, b.y);
-    let af = w.af * m;
-    const ax = -K_SLOPE * w._gx, ay = -K_SLOPE * w._gy;
-    const slopeA = Math.hypot(ax, ay);
+    const a0m = w.a0 * m;
+    let ax = -K_SLOPE * w._gx, ay = -K_SLOPE * w._gy;
     let vx = b.vx, vy = b.vy;
     let sp = Math.hypot(vx, vy);
-    if (w.skidV > 0) {
-      if (sp > w.skidV) af = Math.max(af, MU_SKID * G); else w.skidV = 0;
+    // skid-then-roll: while the ball still skids, the sideways part of the slope force bites less
+    if (w.skidLen > 0 && w.skidS < w.skidLen && sp > 1e-6 && (ax !== 0 || ay !== 0)) {
+      const f = st.skidBreak + (1 - st.skidBreak) * smooth(w.skidS / w.skidLen);
+      const ux = vx / sp, uy = vy / sp, par = ax * ux + ay * uy;
+      ax = par * ux + f * (ax - par * ux); ay = par * uy + f * (ay - par * uy);
     }
-    if (sp < V_STOP && slopeA <= af) { stopBall(w); return; }
+    // grain: a small push toward the direction the grass grows, strongest on a slow ball
+    if (st.grain) { const f = GRAIN_A / (1 + sp / 0.8); ax += st.grain.gx * f; ay += st.grain.gy * f; }
+    // the lip: a ball hanging over the rim is pulled toward the cup centre, in proportion to the overhang
+    if (!w.noCup) {
+      const dx = b.x - w.cx, dy = b.y - w.cy, d = Math.hypot(dx, dy);
+      if (d < RC + R && d > 1e-6) {
+        const ov = d >= RC ? (RC + R - d) / R : 0;
+        const pa = (LIP_PULL * ov * ov) / d;
+        ax -= dx * pa; ay -= dy * pa;
+      }
+    }
+    const slopeA = Math.hypot(ax, ay);
+    let skidding = false;
+    if (w.skidV > 0) { if (sp > w.skidV) skidding = true; else w.skidV = 0; }
+    if (sp < V_STOP && slopeA <= a0m) { stopBall(w); return; }
+    w.pvx = vx; w.pvy = vy;
     vx += ax * h; vy += ay * h;
     sp = Math.hypot(vx, vy);
-    const dv = af * h;
-    if (sp <= dv) { vx = 0; vy = 0; } else { const k = (sp - dv) / sp; vx *= k; vy *= k; }
-    b.x += (b.vx + vx) * 0.5 * h; b.y += (b.vy + vy) * 0.5 * h; // trapezoid: exact for constant deceleration
+    // rolling resistance a(v) = m·(a0 + k·v): exact exponential decay over the step
+    let nsp;
+    if (skidding) nsp = sp - Math.max(a0m + w.k * m * sp, MU_SKID * G) * h;
+    else if (w.k > 0) { const A = w.a0 / w.k; nsp = (sp + A) * Math.exp(-w.k * m * h) - A; }
+    else nsp = sp - a0m * h;
+    if (nsp <= 0 || sp <= 0) { vx = 0; vy = 0; } else { const q = nsp / sp; vx *= q; vy *= q; }
+    const mx = (b.vx + vx) * 0.5 * h, my = (b.vy + vy) * 0.5 * h;
+    b.x += mx; b.y += my; // trapezoid
     b.vx = vx; b.vy = vy;
+    w.skidS += Math.hypot(mx, my);
 
     collide(w);
     if (!w.noCup) cupCheck(w, h);
@@ -471,34 +547,45 @@
     if (w.state !== 'rolling') return;
     if (st.tunnels.length && w.tunnelCool <= 0) tunnels(w);
     if (w.tunnelT >= 0) return;
-    if (Math.hypot(b.vx, b.vy) < V_STOP && slopeA <= af) stopBall(w);
+    if (Math.hypot(b.vx, b.vy) < V_STOP && slopeA <= a0m) stopBall(w);
   }
 
+  // The cup. While the ball centre is over the hole it falls (z = g t²/2, z measured down from rim level; the ball
+  // starts with its centre R above the rim). Centre dropped by R = the ball is in. Otherwise, on the far side the ball
+  // meets the rim before it has dropped that far: the rim hit takes radial speed off and sends it hopping out
+  // (lip-out, or back in again if it has lost enough speed). Head-on this gives v_cap = (2·RC − R)·sqrt(g/2R) = 1.31 m/s.
   function cupCheck(w, h) {
     const b = w.ball;
-    const dx = b.x - w.cx, dy = b.y - w.cy, d2 = dx * dx + dy * dy;
-    if (d2 < RC * RC) {
-      w.inCup = true;
-      const sp = Math.hypot(b.vx, b.vy);
-      let off = 0;
-      if (sp > 1e-9) off = Math.abs((b.vx * -dy - b.vy * -dx) / sp);
-      const vcap = 2 * Math.sqrt(Math.max(0, RC * RC - off * off)) * K_CAP;
-      if (sp <= vcap) {
-        w.state = 'holed'; w.speedAtCup = sp; ev(w, 'cup', sp);
-        return;
+    const dx = b.x - w.cx, dy = b.y - w.cy, d2 = dx * dx + dy * dy, d = Math.sqrt(d2);
+    const sp = Math.hypot(b.vx, b.vy);
+    if (d < RC + R) {
+      w.lipSeen = true;
+      const s0 = Math.hypot(w.pvx, w.pvy);
+      if (s0 > 0.05 && sp > 0.05) w.turn += Math.atan2(w.pvx * b.vy - w.pvy * b.vx, w.pvx * b.vx + w.pvy * b.vy);
+    }
+    if (d < RC) {
+      if (!w.inCup) { w.inCup = true; w.z = 0; w.vz = 0; w.entrySpeed = sp; w.rimPass = false; w.rimLive = true; }
+      w.z += (w.vz + 0.5 * G * h) * h; w.vz += G * h;
+      if (w.z >= R) { w.state = 'holed'; w.speedAtCup = sp; ev(w, 'cup', sp); return; }
+      if (w.z < 0) w.rimLive = true; // airborne above the rim: the next landing can hit it again
+      if (w.z > 0 && w.rimLive && d > 1e-9) {
+        const vr = (b.vx * dx + b.vy * dy) / d;
+        const u = RC - d, rz = R - w.z;
+        if (vr > 0 && u * u + rz * rz <= R * R) {
+          // rim contact: the contact normal leans over the hole by a = u/R
+          const a = Math.min(1, u / R);
+          const nx = dx / d, ny = dy / d;
+          const tx = b.vx - vr * nx, ty = b.vy - vr * ny;
+          const vr2 = vr * (1 - (1 - RIM_KEEP) * a);
+          b.vx = tx * RIM_TAN + vr2 * nx; b.vy = ty * RIM_TAN + vr2 * ny;
+          w.vz = -(0.5 * w.vz + 0.2 * vr * a); // pops up
+          w.rimHit = true; w.rimPass = true; w.rimLive = false; w.lipped = true;
+          ev(w, 'lip', sp);
+        }
       }
-      const d = Math.sqrt(d2) || 1e-9;
-      b.vx -= (dx / d) * LIP_PULL * h; b.vy -= (dy / d) * LIP_PULL * h;
     } else if (w.inCup) {
-      w.inCup = false; w.lipped = true;
-      const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
-      const vr = b.vx * nx + b.vy * ny;
-      const sp = Math.hypot(b.vx, b.vy);
-      if (vr > 0) {
-        const tx = b.vx - vr * nx, ty = b.vy - vr * ny;
-        b.vx = tx * LIP_TAN + vr * nx * LIP_RAD; b.vy = ty * LIP_TAN + vr * ny * LIP_RAD;
-      }
-      ev(w, 'lip', sp);
+      w.inCup = false; w.z = 0; w.vz = 0; w.lipped = true;
+      if (!w.rimPass) ev(w, 'lip', sp);
     }
   }
 
@@ -667,15 +754,25 @@
     const out = {
       path, rest: [b.x, b.y], holed: w.state === 'holed', water: w.state === 'water',
       t: n * DT, lipped: w.lipped, tipIn: w.tipIn, speedAtCup: w.speedAtCup, state: w.state,
+      lip: lipClass(w), entrySpeed: w.entrySpeed, rimHit: w.rimHit, lipTurn: w.turn,
     };
     w.noCup = false;
     return out;
   }
 
+  // clean | lip-in | lip-out | horseshoe | none, from what the lip did to the ball in this putt
+  function lipClass(w) {
+    const turn = Math.abs(w.turn);
+    if (w.state === 'holed') return w.rimHit || w.tipIn || turn > LIP_IN_TURN ? 'lip-in' : 'clean';
+    if (!w.lipSeen) return 'none';
+    if (turn >= HORSESHOE_TURN) return 'horseshoe';
+    if (w.rimHit || turn > LIP_OUT_TURN) return 'lip-out';
+    return 'none';
+  }
+
   function speedFor(hole, from, to) {
-    const af = afFor(hole.stimp);
     const d = Math.hypot(to[0] - from[0], to[1] - from[1]);
-    return Math.sqrt(2 * af * (d + 0.43));
+    return rollSpeed(hole, d + 0.43);
   }
 
   // ---- solver ----------------------------------------------------------------------------------
@@ -780,9 +877,8 @@
     const cx = w.cx, cy = w.cy;
     const dist = Math.hypot(cx - fx, cy - fy);
     const direct = Math.atan2(cy - fy, cx - fx);
-    const af = w.af;
     const dh = heightSt(w.st, cx, cy) - heightSt(w.st, fx, fy);
-    const vFor = (d) => Math.sqrt(Math.max(0.02, 2 * af * d + (10 / 7) * G * dh)) * (w.skid ? 7 / 5 : 1);
+    const vFor = (d) => { const vf = rollSpeed(hole, d); return Math.sqrt(Math.max(0.02, vf * vf + (10 / 7) * G * dh)) * (w.skid ? 7 / 5 : 1); };
     const finish = (s) => {
       const aimSpot = [fx + Math.cos(s.angle) * dist, fy + Math.sin(s.angle) * dist];
       return { speed: s.speed, angle: s.angle, aimSpot, ok: s.ok, holed: s.ok };
@@ -887,7 +983,7 @@
   // ---- public API ------------------------------------------------------------------------------
   H.physics = {
     R, RC, G, DT, PAST, FT, INCH, V_STOP, FRINGE_W, BAR_R, SLIDER_D, TUNNEL_R, RAIL,
-    afFor,
+    afFor, rollA0, stopDist, rollSpeed, rollDist, launchSpeed, lipClass, ROLL_K,
     createWorld,
     height: (w, x, y) => heightSt(w.st, x, y),
     grad: (w, x, y) => { const o = { _gx: 0, _gy: 0 }; gradSt(w.st, x, y, o); return [o._gx, o._gy]; },

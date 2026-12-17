@@ -1,5 +1,5 @@
 /* Holed · share.js
-   The share layer: a 9:16 clip of the real putt with a glowing tracer and stat graphics, plus a 4:5 still card.
+   The share layer: a 9:16 clip of the real putt with a chalk-white tracer and stat graphics, plus a 4:5 still card.
    Everything draws on a canvas in a fixed 1080x1920 logical space, so the live preview, the recorded clip
    and the cards are the same picture.
 
@@ -17,15 +17,16 @@
   var MPH = 2.237;
   var HOLD = 3.8;            // seconds the end panel sits on the freeze frame
   var SLOW = 0.4, SLOW_HALF = 0.35, SLOW_RAMP = 0.14;
-  var DISP = 'Fraunces, "Iowan Old Style", Palatino, Georgia, serif';
-  var TEXT = 'Figtree, ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif';
+  var DISP = '"Barlow Condensed", "Arial Narrow", sans-serif';
+  var TEXT = 'Barlow, ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif';
+  var INK = '#0e1210', PAPER = '#fafaf7', TURF = '#2e7d3a', TURF2 = '#276d32', CHALK = '#ffffff', FLAG = '#e8402a';
+  var PANEL = 'rgba(14,18,16,0.9)', RULE = 'rgba(255,255,255,0.18)', MUTED = 'rgba(255,255,255,0.66)';
   var SAFE_TOP = 170, SAFE_BOT = 1570;      // 8% / 18% of 1920, rounded to a hair more
 
   var TONES = {
-    holed: { tail: '#ffa526', head: '#fff1c2', glow: '#ffb73a' },
-    other: { tail: '#4fd06a', head: '#ffffff', glow: '#6ff08e' }
+    holed: { tail: CHALK, head: CHALK, glow: CHALK, ring: FLAG },
+    other: { tail: CHALK, head: CHALK, glow: CHALK, ring: CHALK }
   };
-  var PALETTE = ['#ffcf5a', '#5ee6cf', '#ff7f5c', '#a9b8ff', '#f2f2ea'];
 
   /* ---------- small helpers ---------- */
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -45,7 +46,7 @@
     ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
     ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r); ctx.closePath();
   }
-  function fnt(weight, px, disp, italic) { return (italic ? 'italic ' : '') + weight + ' ' + px + 'px ' + (disp ? DISP : TEXT); }
+  function fnt(weight, px, disp) { return weight + ' ' + px + 'px ' + (disp ? DISP : TEXT); }
 
   // i is the putt's index in session.putts (0-based), as everywhere else in the app
   function getPutt(s, i) { return s.putts[i] || s.putts[0]; }
@@ -54,11 +55,12 @@
   function loadFonts() {
     if (!document.fonts || !document.fonts.load) return Promise.resolve();
     return Promise.all([
-      document.fonts.load('italic 600 80px Fraunces'),
-      document.fonts.load('italic 500 80px Fraunces'),
-      document.fonts.load('500 30px Figtree'),
-      document.fonts.load('700 30px Figtree'),
-      document.fonts.load('800 30px Figtree')
+      document.fonts.load('600 80px "Barlow Condensed"'),
+      document.fonts.load('700 80px "Barlow Condensed"'),
+      document.fonts.load('800 80px "Barlow Condensed"'),
+      document.fonts.load('500 30px Barlow'),
+      document.fonts.load('600 30px Barlow'),
+      document.fonts.load('700 30px Barlow')
     ]).catch(function () { });
   }
 
@@ -95,8 +97,9 @@
       x += r.gap || 0;
     }
   }
+  // sentence-case label: Barlow 600, muted
   function label(ctx, text, x, y, size, color, align) {
-    drawRuns(ctx, [{ t: text.toUpperCase(), f: fnt(700, size), c: color, sp: size * 0.16 }], x, y, align || 'left');
+    drawRuns(ctx, [{ t: text, f: fnt(600, size), c: color || MUTED }], x, y, align || 'left');
   }
   function shadowOn(ctx, blur, a) { ctx.shadowColor = 'rgba(0,0,0,' + (a == null ? 0.38 : a) + ')'; ctx.shadowBlur = blur; ctx.shadowOffsetY = blur * 0.2; }
   function shadowOff(ctx) { ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0; }
@@ -109,9 +112,9 @@
     if (cur) lines.push(cur);
     return lines;
   }
-  function fitPx(ctx, text, weight, disp, italic, maxW, start, min) {
+  function fitPx(ctx, text, weight, disp, maxW, start, min) {
     var px = start;
-    while (px > min) { ctx.font = fnt(weight, px, disp, italic); if (ctx.measureText(text).width <= maxW) break; px -= 4; }
+    while (px > min) { ctx.font = fnt(weight, px, disp); if (ctx.measureText(text).width <= maxW) break; px -= 4; }
     return px;
   }
 
@@ -199,7 +202,8 @@
   }
   var layer = null;
   function coreW(d) { return clamp(d * 0.24, 3.2, 12); }
-  // opacity: 0..1 overall; cols {tail, head, glow}; px coordinates are source-image px (k scales to logical)
+  // chalk-white painted line: a crisp core that tapers toward the tail, with a soft white glow.
+  // px coordinates are source-image px (k scales to logical)
   function drawTracer(ctx, tr, tv, cols, opacity, dot) {
     var vp = visiblePts(tr, tv), v = vp.v;
     if (v.length < 2) return;
@@ -214,29 +218,26 @@
     for (var pi = 0; pi < passes.length; pi++) {
       lc.setTransform(1, 0, 0, 1, 0, 0); lc.clearRect(0, 0, lw, lh);
       lc.setTransform(k, 0, 0, k, -bb.x * k, -bb.y * k);
-      lc.lineCap = 'round'; lc.lineJoin = 'round'; lc.strokeStyle = cols.glow;
+      lc.lineCap = 'round'; lc.lineJoin = 'round'; lc.strokeStyle = CHALK;
       for (i = 1; i < n; i++) {
         var fr = i / (n - 1);
         lc.lineWidth = coreW((v[i].d + v[i - 1].d) / 2) * passes[pi][0] * (0.35 + 0.65 * fr);
         lc.beginPath(); lc.moveTo(v[i - 1].x, v[i - 1].y); lc.lineTo(v[i].x, v[i].y); lc.stroke();
       }
-      ctx.save(); ctx.globalAlpha *= passes[pi][1] * 1.0;
+      ctx.save(); ctx.globalAlpha *= passes[pi][1];
       ctx.drawImage(layer, bb.x * k, bb.y * k);
       ctx.restore();
     }
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = CHALK;
     for (i = 1; i < n; i++) {
       var f = i / (n - 1);
-      ctx.strokeStyle = mix(cols.tail, cols.head, Math.pow(f, 1.4));
       ctx.lineWidth = coreW((v[i].d + v[i - 1].d) / 2) * (0.4 + 0.6 * Math.pow(f, 0.8)) * k;
       ctx.beginPath(); ctx.moveTo(v[i - 1].x * k, v[i - 1].y * k); ctx.lineTo(v[i].x * k, v[i].y * k); ctx.stroke();
     }
     if (dot !== false && vp.head) {
-      var h = vp.head, r = Math.max(4.5, h.d * 0.26) * k, hx = h.x * k, hy = h.y * k;
-      var g = ctx.createRadialGradient(hx, hy, 0, hx, hy, r * 5);
-      g.addColorStop(0, rgba(cols.glow, 0.55)); g.addColorStop(1, rgba(cols.glow, 0));
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(hx, hy, r * 5, 0, 7); ctx.fill();
-      ctx.fillStyle = cols.head; ctx.beginPath(); ctx.arc(hx, hy, r, 0, 7); ctx.fill();
+      var h = vp.head, r = Math.max(4.5, h.d * 0.26) * k;
+      ctx.shadowColor = 'rgba(255,255,255,0.9)'; ctx.shadowBlur = r * 3;
+      ctx.fillStyle = CHALK; ctx.beginPath(); ctx.arc(h.x * k, h.y * k, r, 0, 7); ctx.fill();
     }
     ctx.restore();
   }
@@ -262,7 +263,7 @@
       ctx.restore();
     }
     // ring pulses on the target
-    var ratio = targetRatio(st.s), col = st.tone === 'holed' ? '#ffc247' : '#ffffff';
+    var ratio = targetRatio(st.s), col = st.cols.ring;
     var pulses = [p.tImpact + 0.1, st.tHit];
     for (var i = 0; i < pulses.length; i++) {
       var u = (tv - pulses[i]) / 1.1;
@@ -270,44 +271,85 @@
       var rx = (T.w * 0.5 + T.w * 1.5 * ease(u)) * k;
       ctx.save();
       ctx.globalAlpha = (1 - u) * (i ? 0.85 : 0.7) * Math.min(1, u * 8);
-      ctx.strokeStyle = col; ctx.lineWidth = 3;
+      ctx.strokeStyle = col; ctx.lineWidth = st.tone === 'holed' ? 5 : 3;
       ctx.beginPath(); ctx.ellipse(T.x * k, T.y * k, rx, rx * ratio, 0, 0, 7); ctx.stroke();
       ctx.restore();
     }
   }
 
+  /* ---------- scorecard pieces ---------- */
+  function panel(ctx, x, y, w, h, fill, r) { ctx.fillStyle = fill || PANEL; rr(ctx, x, y, w, h, r == null ? 8 : r); ctx.fill(); }
+  function headText(o) { return o.headline === 'Holed it' ? 'Holed' : o.headline.replace(' · ', ', '); }
+  function scaleRuns(ctx, runs, maxW) {
+    var tw = runs.reduce(function (a, r) { return a + runW(ctx, r); }, 0);
+    if (tw <= maxW) return runs;
+    var sc = maxW / tw;
+    return runs.map(function (r) { var q = {}; for (var k in r) q[k] = r[k]; q.f = r.f.replace(/(\d+)px/, function (m0, v) { return Math.floor(v * sc) + 'px'; }); if (q.sp) q.sp *= sc; return q; });
+  }
+  // the four scorecard cells: label above, big number below, small unit
+  function cellsFor(m, big) {
+    var u = fnt(600, Math.round(big * 0.43), true), n = fnt(700, big, true), a = Math.abs(m.deg);
+    return [
+      { lab: 'Ball speed', runs: [{ t: f1(m.mph), f: n, c: CHALK, tab: true }, { t: ' mph', f: u, c: MUTED }] },
+      { lab: 'Start line', runs: [{ t: f1(a) + '°', f: n, c: CHALK, tab: true }].concat(a < 0.05 ? [] : [{ t: ' ' + m.dir, f: u, c: MUTED }]) },
+      { lab: 'Pace', runs: [{ t: (m.ahead >= 0 ? '+' : '−') + f1(Math.abs(m.ahead)), f: n, c: CHALK, tab: true }, { t: ' ft', f: u, c: MUTED }] },
+      { lab: 'Tempo', runs: [{ t: tempoVal(m), f: n, c: CHALK, tab: true }] }
+    ];
+  }
+  function strip(ctx, x, y, w, h, cells, big) {
+    panel(ctx, x, y, w, h);
+    var cw = w / cells.length, pad = 30;
+    cells.forEach(function (c, n) {
+      var cx = x + cw * n + pad;
+      if (n) { ctx.fillStyle = RULE; ctx.fillRect(Math.round(x + cw * n), y + 26, 2, h - 52); }
+      label(ctx, c.lab, cx, y + 26 + 30, 28, MUTED);
+      drawRuns(ctx, scaleRuns(ctx, c.runs, cw - pad - 18), cx, y + h - 34, 'left');
+    });
+  }
+  // "Measured with HOLED": the only caps, small, like a signature
+  function wordmark(ctx, x, y, px, align, ink, muted) {
+    var big = Math.round(px * 1.12);
+    drawRuns(ctx, [{ t: 'Measured with ', f: fnt(600, px), c: muted || 'rgba(255,255,255,0.75)' }, { t: 'HOLED', f: fnt(800, big, true), c: ink || CHALK, sp: big * 0.02 }], x, y, align || 'left');
+  }
+  // a pen-drawn flag-red circle, like a birdie on a scorecard
+  function penCircle(ctx, cx, cy, rx, ry, lw) {
+    ctx.save(); ctx.strokeStyle = FLAG; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.translate(cx, cy); ctx.rotate(-0.04); ctx.beginPath();
+    for (var a = -2.2; a <= 2 * Math.PI - 2.2 + 0.55; a += 0.06) {
+      var g = 1 + 0.035 * (a + 2.2) / (2 * Math.PI);
+      var px = Math.cos(a) * rx * g, py = Math.sin(a) * ry * g;
+      ctx[a <= -2.2 + 1e-6 ? 'moveTo' : 'lineTo'](px, py);
+    }
+    ctx.stroke(); ctx.restore();
+  }
+  // headline in Barlow Condensed 700, circled in red if holed. returns the baseline of its bottom
+  function headline(ctx, o, tone, x, y, maxW, start) {
+    var text = headText(o), holed = tone === 'holed', pad = holed ? 44 : 0;
+    var px = fitPx(ctx, text, 700, true, maxW - pad * 2, start, 80);
+    var tx = x + pad;
+    drawRuns(ctx, [{ t: text, f: fnt(700, px, true), c: CHALK }], tx, y, 'left');
+    if (holed) { var tw = runW(ctx, { t: text, f: fnt(700, px, true) }); penCircle(ctx, tx + tw / 2, y - px * 0.35, tw / 2 + pad * 0.85, px * 0.56, Math.max(6, px * 0.05)); }
+    return px;
+  }
+
   /* ---------- clip overlay ---------- */
-  function chip(ctx, x, y, w, h, a, lab, runs, sub, accent) {
+  function chip(ctx, x, y, w, h, a, lab, side, runs) {
     if (a <= 0.001) return;
     ctx.save();
     ctx.globalAlpha = a; ctx.translate(-(1 - a) * 46, 0);
-    shadowOn(ctx, 28, 0.3);
-    var g = ctx.createLinearGradient(x, y, x + w, y + h);
-    g.addColorStop(0, 'rgba(10,20,15,0.66)'); g.addColorStop(1, 'rgba(10,20,15,0.46)');
-    ctx.fillStyle = g; rr(ctx, x, y, w, h, 28); ctx.fill();
-    shadowOff(ctx);
-    ctx.strokeStyle = 'rgba(255,255,255,0.13)'; ctx.lineWidth = 2; rr(ctx, x, y, w, h, 28); ctx.stroke();
-    ctx.fillStyle = accent; rr(ctx, x + 22, y + 30, 6, h - 60, 3); ctx.fill();
-    label(ctx, lab, x + 52, y + 52, 24, 'rgba(255,255,255,0.72)');
-    drawRuns(ctx, runs, x + 52, y + 136, 'left');
-    drawRuns(ctx, [{ t: sub, f: fnt(600, 30), c: 'rgba(255,255,255,0.66)', tab: true }], x + 52, y + 176, 'left');
+    panel(ctx, x, y, w, h);
+    label(ctx, lab, x + 30, y + 54, 28, MUTED);
+    if (side) label(ctx, side, x + w - 30, y + 54, 28, MUTED, 'right');
+    ctx.fillStyle = RULE; ctx.fillRect(x + 30, y + 74, w - 60, 2);
+    drawRuns(ctx, runs, x + 30, y + h - 28, 'left');
     ctx.restore();
-  }
-  // A signature, not a headline: on a missed putt a big "Holed" reads like the result.
-  function wordmark(ctx, x, y, size, color, align) {
-    const sz = Math.min(size, 64) * 0.8;
-    drawRuns(ctx, [{ t: 'Measured with  ', f: fnt(600, Math.round(sz * 0.42)), c: 'rgba(255,255,255,0.7)' }, { t: 'Holed', f: fnt(600, Math.round(sz), true, true), c: color }], x, y, align || 'left');
   }
 
   function drawClip(ctx, st, tv, endT) {
-    var p = st.p, m = st.m, accent = st.tone === 'holed' ? '#ffc247' : '#6ff08e';
+    var p = st.p, m = st.m;
     var cols = st.cols;
     var inHold = endT != null;
     var fadeOut = inHold ? 1 - ease(endT / 0.35) : 1;
-    // gentle grade + vignette so type holds on any floor
-    var vg = ctx.createRadialGradient(W / 2, HT * 0.55, HT * 0.3, W / 2, HT * 0.55, HT * 0.78);
-    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.32)');
-    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, HT);
     drawAim(ctx, st, tv);
     drawTracer(ctx, st.tr, tv, cols, 1, true);
     // live chips
@@ -315,109 +357,94 @@
     var a1 = ease((tv - tc1) / 0.55) * fadeOut, a2 = ease((tv - tc2) / 0.55) * fadeOut;
     var c1 = ease((tv - tc1 - 0.1) / 0.7);
     var mph = (m.mph * c1).toFixed(1), ms = (m.ms * c1).toFixed(2);
-    chip(ctx, 64, 250, 450, 204, a1, 'Ball speed',
-      [{ t: mph, f: fnt(800, 92), c: '#fff', tab: true }, { t: ' mph', f: fnt(700, 40), c: 'rgba(255,255,255,0.82)' }],
-      ms + ' m/s', accent);
+    var big = fnt(700, 96, true), unit = fnt(600, 42, true);
+    chip(ctx, 64, 250, 430, 188, a1, 'Ball speed', ms + ' m/s',
+      [{ t: mph, f: big, c: CHALK, tab: true }, { t: ' mph', f: unit, c: MUTED }]);
     var c2 = ease((tv - tc2 - 0.1) / 0.7);
     var sdeg = Math.abs(m.deg) * c2;
-    chip(ctx, 64, 480, 450, 204, a2, 'Start line',
-      [{ t: f1(sdeg) + '°', f: fnt(800, 92), c: '#fff', tab: true }, { t: Math.abs(m.deg) < 0.05 ? '' : ' ' + m.dir, f: fnt(800, 92), c: accent }],
-      Math.abs(m.deg) < 0.05 ? 'on the target line' : (m.deg > 0 ? 'left' : 'right') + ' of the target', accent);
+    chip(ctx, 64, 462, 430, 188, a2, 'Start line', Math.abs(m.deg) < 0.05 ? 'on the line' : (m.deg > 0 ? 'left' : 'right') + ' of target',
+      [{ t: f1(sdeg) + '°', f: big, c: CHALK, tab: true }, { t: Math.abs(m.deg) < 0.05 ? '' : ' ' + m.dir, f: unit, c: MUTED }]);
     // corner mark
     if (!inHold || fadeOut > 0) {
-      ctx.save(); ctx.globalAlpha = 0.9 * fadeOut; shadowOn(ctx, 10, 0.5);
-      wordmark(ctx, 64, SAFE_BOT - 6, 56, '#ffffff'); ctx.restore();
+      ctx.save(); ctx.globalAlpha = 0.95 * fadeOut; shadowOn(ctx, 10, 0.55);
+      wordmark(ctx, 64, SAFE_BOT - 6, 30, 'left'); ctx.restore();
     }
-    if (inHold) drawEndPanel(ctx, st, endT, accent);
+    if (inHold) drawEndPanel(ctx, st, endT);
   }
 
   function stage(endT, t0, dur) { return ease((endT - t0) / (dur || 0.7)); }
-  function drawEndPanel(ctx, st, e, accent) {
-    var m = st.m, o = st.out, p = st.p;
+  function drawEndPanel(ctx, st, e) {
+    var m = st.m, o = st.out, p = st.p, holed = st.tone === 'holed';
     var sc = ease(e / 0.5);
-    ctx.fillStyle = 'rgba(7,14,10,' + (0.58 * sc) + ')'; ctx.fillRect(0, 0, W, HT);
+    ctx.fillStyle = 'rgba(14,18,16,' + (0.5 * sc) + ')'; ctx.fillRect(0, 0, W, HT);
     // keep the tracer and target ring bright above the scrim
     var tr = ease(e / 0.6) * 0.95;
     drawTracer(ctx, st.tr, 1e9, st.cols, tr, true);
     var T = st.s.target, k = st.tr.k, rt = targetRatio(st.s);
-    ctx.save(); ctx.globalAlpha = tr * 0.8; ctx.strokeStyle = st.tone === 'holed' ? '#ffc247' : '#ffffff'; ctx.lineWidth = 3;
+    ctx.save(); ctx.globalAlpha = tr * 0.9; ctx.strokeStyle = st.cols.ring; ctx.lineWidth = holed ? 5 : 3;
     ctx.beginPath(); ctx.ellipse(T.x * k, T.y * k, T.w * 0.9 * k, T.w * 0.9 * rt * k, 0, 0, 7); ctx.stroke(); ctx.restore();
-    var X = 90, a, dy;
+    var X = 64, WD = 952, a, dy;
     function S(t0) { a = stage(e, t0); dy = (1 - a) * 28; ctx.save(); ctx.globalAlpha = a; ctx.translate(0, dy); }
-    // eyebrow
-    S(0.1);
-    ctx.fillStyle = accent; ctx.fillRect(X, 312, 44, 4);
-    label(ctx, 'Putt ' + p.i + ' of ' + puttCount(st.s), X + 64, 322, 26, 'rgba(255,255,255,0.78)');
+    S(0.1); shadowOn(ctx, 12, 0.5);
+    label(ctx, 'Putt ' + p.i + ' of ' + puttCount(st.s), X, 236, 34, 'rgba(255,255,255,0.8)');
     ctx.restore();
-    // headline
-    var parts = o.headline.split(' · '), main = parts[0], det = parts[1];
-    S(0.2); shadowOn(ctx, 24, 0.35);
-    var px = fitPx(ctx, main, 600, true, true, 900, 168, 80);
-    drawRuns(ctx, [{ t: main, f: fnt(600, px, true, true), c: st.tone === 'holed' ? '#ffd579' : '#fff' }], X, 520, 'left');
-    if (det) drawRuns(ctx, [{ t: det, f: fnt(500, 100, true, true), c: '#f0d49a' }], X, 636, 'left');
-    shadowOff(ctx); ctx.restore();
-    // coaching line
-    var subY = det ? 724 : 640;
-    S(0.45);
-    var lines = wrap(ctx, o.sub, fnt(600, 40), 900);
-    for (var li = 0; li < lines.length; li++) drawRuns(ctx, [{ t: lines[li], f: fnt(600, 40), c: 'rgba(255,255,255,0.9)' }], X, subY + li * 54, 'left');
+    S(0.2); shadowOn(ctx, 18, 0.45);
+    headline(ctx, o, st.tone, X, 418, WD, 150);
     ctx.restore();
-    var dividerY = 868;
-    S(0.6); ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(X, dividerY, 900, 2); ctx.restore();
-    // stats
-    S(0.7);
-    label(ctx, 'Tempo', X, 940, 26, 'rgba(255,255,255,0.66)');
-    drawRuns(ctx, [{ t: tempoVal(m), f: fnt(800, 100), c: '#fff', tab: true }], X, 1046, 'left');
-    drawRuns(ctx, [{ t: m.back + ' / ' + m.down + ' ms', f: fnt(600, 34), c: 'rgba(255,255,255,0.68)', tab: true }], X, 1098, 'left');
+    S(0.45); shadowOn(ctx, 12, 0.5);
+    var lines = wrap(ctx, o.sub, fnt(600, 34), WD);
+    for (var li = 0; li < lines.length; li++) drawRuns(ctx, [{ t: lines[li], f: fnt(600, 34), c: 'rgba(255,255,255,0.8)' }], X, 488 + li * 46, 'left');
     ctx.restore();
+    S(0.6); strip(ctx, X, 540, WD, 200, cellsFor(m, 84), 84); ctx.restore();
+    // inset + detail rows
     S(0.85);
-    label(ctx, 'Pace', 590, 940, 26, 'rgba(255,255,255,0.66)');
-    drawRuns(ctx, [{ t: paceVal(m), f: fnt(800, 100), c: '#fff', tab: true }], 590, 1046, 'left');
-    drawRuns(ctx, [{ t: (m.ahead >= 0 ? 'past the cup' : 'short of the cup') + ' · ' + paceInfo(m.ahead).word, f: fnt(600, 34), c: 'rgba(255,255,255,0.68)' }], 590, 1098, 'left');
+    insetTop(ctx, st, X, 776, 340, 380, ease((e - 0.85) / 1.2));
+    var rx = X + 372, rw = WD - 372;
+    panel(ctx, rx, 776, rw, 380);
+    ctx.fillStyle = RULE; ctx.fillRect(rx + 30, 966, rw - 60, 2);
+    label(ctx, 'Backswing / downswing', rx + 30, 776 + 56, 28, MUTED);
+    drawRuns(ctx, scaleRuns(ctx, [{ t: m.back + ' / ' + m.down, f: fnt(700, 84, true), c: CHALK, tab: true }, { t: ' ms', f: fnt(600, 36, true), c: MUTED }], rw - 60), rx + 30, 776 + 150, 'left');
+    label(ctx, m.ahead >= 0 ? 'Past the cup' : 'Short of the cup', rx + 30, 966 + 56, 28, MUTED);
+    var w0 = paceInfo(m.ahead).word; w0 = w0.charAt(0).toUpperCase() + w0.slice(1);
+    drawRuns(ctx, scaleRuns(ctx, [{ t: w0, f: fnt(700, 84, true), c: CHALK }], rw - 60), rx + 30, 966 + 150, 'left');
     ctx.restore();
-    // inset + roll line + wordmark
-    S(1.0);
-    insetTop(ctx, st, 740, 1190, 250, 330, accent, ease((e - 1.0) / 1.2));
-    var rx = 90;
-    label(ctx, 'Roll-out', rx, 1228, 24, 'rgba(255,255,255,0.66)');
-    drawRuns(ctx, [{ t: 'Rolls ', f: fnt(500, 54, true, true), c: 'rgba(255,255,255,0.9)' }, { t: f1(m.roll10), f: fnt(800, 64), c: '#fff', tab: true }, { t: ' ft', f: fnt(700, 40), c: 'rgba(255,255,255,0.82)' }], rx, 1300, 'left');
-    drawRuns(ctx, [{ t: 'on a Stimp-10 green', f: fnt(500, 40, true, true), c: 'rgba(255,255,255,0.75)' }], rx, 1356, 'left');
+    // footer: roll line left, signature right
+    S(1.1);
+    ctx.fillStyle = RULE; ctx.fillRect(X, 1190, WD, 2);
+    drawRuns(ctx, [{ t: 'Rolls ' + f1(m.roll10) + ' ft on a Stimp-10 green', f: fnt(600, 32), c: 'rgba(255,255,255,0.85)' }], X, 1248, 'left');
+    wordmark(ctx, X + WD, 1248, 28, 'right');
     ctx.restore();
-    S(1.25); shadowOn(ctx, 14, 0.4); wordmark(ctx, rx, 1500, 110, '#ffffff'); shadowOff(ctx); ctx.restore();
   }
 
-  // small top-down view of the last stretch of the ground path against the cup
-  function insetTop(ctx, st, x, y, w, h, accent, prog) {
+  // small top-down view of the last stretch of the ground path against the cup, on a mown-stripe green
+  function insetTop(ctx, st, x, y, w, h, prog) {
     var s = st.s, p = st.p;
     if (!p.ground || !s.targetGround) return;
     var tg = s.targetGround, zA = tg[1] - 1.5, zB = tg[1] + 0.5, sc = h / (zB - zA);
     function X(gx) { return x + w / 2 + (gx - tg[0]) * sc; }
     function Z(gz) { return y + h - (gz - zA) * sc; }
     ctx.save();
-    rr(ctx, x, y, w, h, 26); ctx.fillStyle = 'rgba(10,20,15,0.5)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 2; ctx.stroke();
-    rr(ctx, x, y, w, h, 26); ctx.clip();
-    ctx.strokeStyle = 'rgba(255,255,255,0.13)'; ctx.lineWidth = 1.5;
-    [0.25, 0.5, 0.75].forEach(function (r) { ctx.beginPath(); ctx.arc(X(tg[0]), Z(tg[1]), r * sc, 0, 7); ctx.stroke(); });
-    ctx.setLineDash([3, 9]); ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(X(tg[0]), Z(tg[1]) + 0); ctx.lineTo(X(tg[0]), y + h); ctx.stroke(); ctx.setLineDash([]);
+    rr(ctx, x, y, w, h, 8); ctx.clip();
+    for (var by = 0, n0 = 0; by < h; by += 40, n0++) { ctx.fillStyle = n0 % 2 ? TURF2 : TURF; ctx.fillRect(x, y + by, w, 40); }
     // path
-    var g = p.ground, n = Math.max(2, Math.floor(g.length * prog)), i, cols = st.cols;
+    var g = p.ground, i;
     var all = [{ x: p.addrGround ? p.addrGround[0] : g[0][0], z: p.addrGround ? p.addrGround[1] : g[0][1] }].concat(g.map(function (q) { return { x: q[0], z: q[1] }; }));
-    n = Math.max(2, Math.floor(all.length * prog));
+    var n = Math.max(2, Math.floor(all.length * prog));
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.strokeStyle = rgba(cols.glow, 0.25); ctx.lineWidth = 16;
+    ctx.shadowColor = 'rgba(255,255,255,0.7)'; ctx.shadowBlur = 14;
+    ctx.strokeStyle = CHALK; ctx.lineWidth = 5;
     ctx.beginPath(); for (i = 0; i < n; i++) ctx[i ? 'lineTo' : 'moveTo'](X(all[i].x), Z(all[i].z)); ctx.stroke();
-    ctx.strokeStyle = cols.head; ctx.lineWidth = 5;
-    ctx.beginPath(); for (i = 0; i < n; i++) ctx[i ? 'lineTo' : 'moveTo'](X(all[i].x), Z(all[i].z)); ctx.stroke();
-    // cup
-    var cr = Math.max(9, 0.054 * sc);
-    ctx.fillStyle = '#0b130e'; ctx.strokeStyle = st.tone === 'holed' ? '#ffc247' : '#ffffff'; ctx.lineWidth = 3;
+    ctx.shadowBlur = 0;
+    // cup: black circle, thin ring (red when holed)
+    var cr = Math.max(11, 0.054 * sc);
+    ctx.fillStyle = '#000'; ctx.strokeStyle = st.cols.ring; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(X(tg[0]), Z(tg[1]), cr, 0, 7); ctx.fill(); ctx.stroke();
     var e = all[n - 1];
-    ctx.fillStyle = cols.head; ctx.beginPath(); ctx.arc(X(e.x), Z(e.z), 7, 0, 7); ctx.fill();
+    ctx.fillStyle = CHALK; ctx.beginPath(); ctx.arc(X(e.x), Z(e.z), 7, 0, 7); ctx.fill();
     ctx.restore();
-    label(ctx, 'At the cup', x + 22, y + 40, 18, 'rgba(255,255,255,0.6)');
+    ctx.font = fnt(600, 26); var lw = ctx.measureText('At the cup').width;
+    panel(ctx, x + 12, y + 12, lw + 28, 44, PANEL, 6);
+    label(ctx, 'At the cup', x + 26, y + 43, 26, CHALK);
   }
 
   function prepState(s, i) {
@@ -621,16 +648,6 @@
   }
 
   /* ---------- cards ---------- */
-  function grade(ctx, w, h) {
-    // warm, slightly deeper, without ctx.filter (not in every browser)
-    ctx.save();
-    ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = 'rgba(255,196,120,0.22)'; ctx.fillRect(0, 0, w, h);
-    ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = 'rgba(230,236,228,1)'; ctx.fillRect(0, 0, w, h);
-    ctx.restore();
-    var vg = ctx.createRadialGradient(w / 2, h * 0.58, h * 0.25, w / 2, h * 0.58, h * 0.8);
-    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.38)');
-    ctx.fillStyle = vg; ctx.fillRect(0, 0, w, h);
-  }
   function toBlob(canvas) { return new Promise(function (res) { canvas.toBlob(res, 'image/png'); }); }
 
   function cardBase(video, s, tFrame, focusY) {
@@ -639,13 +656,16 @@
     var k = CW / s.video.width, y0 = clamp(focusY * k - CH * 0.6, 0, HT - CH);
     return seek(video, Math.min(tFrame, (s.video.duration || 1e9) - 0.05)).then(function () {
       ctx.drawImage(video, 0, -y0, CW, HT);
-      grade(ctx, CW, CH);
-      var gt = ctx.createLinearGradient(0, 0, 0, 560); gt.addColorStop(0, 'rgba(6,12,9,0.86)'); gt.addColorStop(1, 'rgba(6,12,9,0)');
-      ctx.fillStyle = gt; ctx.fillRect(0, 0, CW, 560);
-      var gb = ctx.createLinearGradient(0, 860, 0, CH); gb.addColorStop(0, 'rgba(6,12,9,0)'); gb.addColorStop(1, 'rgba(6,12,9,0.9)');
-      ctx.fillStyle = gb; ctx.fillRect(0, 860, CW, CH - 860);
+      ctx.fillStyle = 'rgba(14,18,16,0.14)'; ctx.fillRect(0, 0, CW, CH);   // flat, so chalk reads on any floor
       return { c: c, ctx: ctx, y0: y0, k: k };
     });
+  }
+  // footer band on paper: roll line left, signature right
+  function cardFooter(ctx, left) {
+    ctx.fillStyle = PAPER; ctx.fillRect(0, CH - 92, CW, 92);
+    ctx.fillStyle = 'rgba(14,18,16,0.14)'; ctx.fillRect(0, CH - 92, CW, 2);
+    drawRuns(ctx, [{ t: left, f: fnt(600, 30), c: INK }], 56, CH - 36, 'left');
+    wordmark(ctx, CW - 56, CH - 36, 28, 'right', INK, 'rgba(14,18,16,0.6)');
   }
 
   function renderCard(s, which, opts) {
@@ -657,52 +677,25 @@
   }
 
   function cardOne(s, i, video) {
-    var st = prepState(s, i), p = st.p, m = st.m, o = st.out;
-    var accent = st.tone === 'holed' ? '#ffc247' : '#6ff08e';
+    var st = prepState(s, i), p = st.p, m = st.m, o = st.out, holed = st.tone === 'holed';
     return cardBase(video, s, p.tRest, p.addr.y - 120).then(function (b) {
       var ctx = b.ctx;
       ctx.save(); ctx.translate(0, -b.y0);
-      // target ring (static)
       var T = s.target, k = b.k, ratio = targetRatio(s);
-      ctx.strokeStyle = st.tone === 'holed' ? '#ffc247' : 'rgba(255,255,255,0.85)'; ctx.lineWidth = 3;
-      ctx.globalAlpha = 0.8; ctx.beginPath(); ctx.ellipse(T.x * k, T.y * k, T.w * 0.9 * k, T.w * 0.9 * ratio * k, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = st.cols.ring; ctx.lineWidth = holed ? 5 : 3;
+      ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.ellipse(T.x * k, T.y * k, T.w * 0.9 * k, T.w * 0.9 * ratio * k, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
       drawTracer(ctx, st.tr, 1e9, st.cols, 1, true);
       ctx.restore();
-      var X = 72, parts = o.headline.split(' · '), main = parts[0], det = parts[1];
-      ctx.fillStyle = accent; ctx.fillRect(X, 96, 44, 4);
-      label(ctx, 'Putt ' + p.i + ' of ' + puttCount(s), X + 64, 106, 24, 'rgba(255,255,255,0.8)');
-      shadowOn(ctx, 22, 0.4);
-      var px = fitPx(ctx, main, 600, true, true, 930, 156, 80);
-      drawRuns(ctx, [{ t: main, f: fnt(600, px, true, true), c: st.tone === 'holed' ? '#ffd579' : '#fff' }], X, 250, 'left');
-      var y = 250;
-      if (det) { y = 350; drawRuns(ctx, [{ t: det, f: fnt(500, 92, true, true), c: '#f0d49a' }], X, y, 'left'); }
-      shadowOff(ctx);
-      var lines = wrap(ctx, o.sub, fnt(600, 36), 900);
-      for (var li = 0; li < lines.length; li++) drawRuns(ctx, [{ t: lines[li], f: fnt(600, 36), c: 'rgba(255,255,255,0.9)' }], X, y + 64 + li * 48, 'left');
-      // stats bar
-      var by = 1020, bh = 176, bx = 48, bw = CW - 96;
-      var g = ctx.createLinearGradient(bx, by, bx, by + bh); g.addColorStop(0, 'rgba(10,20,15,0.7)'); g.addColorStop(1, 'rgba(10,20,15,0.5)');
-      ctx.fillStyle = g; rr(ctx, bx, by, bw, bh, 30); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 2; rr(ctx, bx, by, bw, bh, 30); ctx.stroke();
-      var cells = [
-        ['Ball speed', [{ t: f1(m.mph), f: fnt(800, 70), c: '#fff', tab: true }, { t: ' mph', f: fnt(700, 30), c: 'rgba(255,255,255,0.8)' }]],
-        ['Start line', [{ t: startVal(m), f: fnt(800, 70), c: '#fff', tab: true }]],
-        ['Tempo', [{ t: tempoVal(m), f: fnt(800, 70), c: '#fff', tab: true }]],
-        ['Pace', [{ t: paceVal(m), f: fnt(800, 70), c: '#fff', tab: true }]]
-      ];
-      var cw = bw / 4;
-      cells.forEach(function (cc, n) {
-        var cx = bx + cw * n + 36;
-        if (n) { ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(bx + cw * n, by + 34, 2, bh - 68); }
-        label(ctx, cc[0], cx, by + 56, 20, 'rgba(255,255,255,0.68)');
-        var sc2 = Math.min(1, (cw - 52) / (cc[1].reduce(function (a, r) { return a + runW(ctx, r); }, 0)));
-        if (sc2 < 1) cc[1][0].f = cc[1][0].f.replace(/(\d+)px/, function (m0, v) { return Math.floor(v * sc2) + 'px'; });
-        drawRuns(ctx, cc[1], cx, by + 132, 'left');
-      });
-      shadowOn(ctx, 12, 0.45);
-      wordmark(ctx, X, 1300, 76, '#fff');
-      shadowOff(ctx);
-      drawRuns(ctx, [{ t: 'Rolls ' + f1(m.roll10) + ' ft on a Stimp-10 green', f: fnt(600, 30), c: 'rgba(255,255,255,0.78)' }], CW - 72, 1296, 'right');
+      // headline block
+      var X = 48, PW = CW - 96, lines = wrap(ctx, o.sub, fnt(600, 34), PW - 64);
+      var ph = 298 + (lines.length - 1) * 46;
+      panel(ctx, X, 40, PW, ph);
+      label(ctx, 'Putt ' + p.i + ' of ' + puttCount(s), X + 32, 98, 30, MUTED);
+      headline(ctx, o, st.tone, X + 32, 238, PW - 64, 140);
+      for (var li = 0; li < lines.length; li++) drawRuns(ctx, [{ t: lines[li], f: fnt(600, 34), c: 'rgba(255,255,255,0.8)' }], X + 32, 304 + li * 46, 'left');
+      // scorecard strip
+      strip(ctx, X, 1000, PW, 190, cellsFor(m, 80), 80);
+      cardFooter(ctx, 'Rolls ' + f1(m.roll10) + ' ft on a Stimp-10 green');
       return toBlob(b.c);
     });
   }
@@ -715,39 +708,42 @@
       var ctx = b.ctx, k = b.k, T = s.target;
       ctx.save(); ctx.translate(0, -b.y0);
       var ratio = targetRatio(s);
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 3; ctx.globalAlpha = 0.8;
+      ctx.strokeStyle = CHALK; ctx.lineWidth = 3; ctx.globalAlpha = 0.9;
       ctx.beginPath(); ctx.ellipse(T.x * k, T.y * k, T.w * 0.9 * k, T.w * 0.9 * ratio * k, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
-      sts.forEach(function (st, n) {
-        var c = PALETTE[n % PALETTE.length];
-        drawTracer(ctx, st.tr, 1e9, { tail: mix(c, '#000000', 0.15), head: mix(c, '#ffffff', 0.55), glow: c }, 1, true);
+      sts.forEach(function (st) { drawTracer(ctx, st.tr, 1e9, st.cols, 1, false); });
+      // numbered marker where each putt ended, red if holed
+      sts.forEach(function (st) {
+        var q = st.tr.pts[st.tr.pts.length - 1], cx = q.x * k, cy = q.y * k;
+        ctx.fillStyle = st.tone === 'holed' ? FLAG : PANEL; ctx.strokeStyle = CHALK; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(cx, cy, 20, 0, 7); ctx.fill(); ctx.stroke();
+        ctx.font = fnt(700, 28, true); ctx.fillStyle = CHALK; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(String(st.p.i), cx, cy + 9); ctx.textAlign = 'left';
       });
       ctx.restore();
       var offs = s.putts.map(function (p) { return p.atTarget && p.atTarget.drops ? 0 : Math.abs(p.atTarget ? p.atTarget.offsetCm : 99); });
       var close = Math.min.apply(null, offs), holed = s.putts.filter(function (p) { return p.atTarget && p.atTarget.drops; }).length;
       var ratios = s.putts.filter(function (p) { return p.tempo && p.tempo.ratio; }).map(function (p) { return p.tempo.ratio; });
       var tempo = ratios.length ? ratios.reduce(function (a, c) { return a + c; }, 0) / ratios.length : 0;
-      var summary = (holed ? holed + ' holed · ' : '') + 'closest ' + (close === 0 ? 'holed' : Math.round(close) + ' cm') + (tempo ? ' · tempo ' + tempo.toFixed(1) + ' : 1' : '');
-      var X = 72;
-      ctx.fillStyle = '#6ff08e'; ctx.fillRect(X, 96, 44, 4);
-      label(ctx, 'Putting session', X + 64, 106, 24, 'rgba(255,255,255,0.8)');
-      shadowOn(ctx, 22, 0.4);
-      drawRuns(ctx, [{ t: s.putts.length + ' putts', f: fnt(600, 150, true, true), c: '#fff' }], X, 258, 'left');
-      shadowOff(ctx);
-      var sl = wrap(ctx, summary, fnt(600, 34), 930);
-      for (var li = 0; li < sl.length; li++) drawRuns(ctx, [{ t: sl[li], f: fnt(600, 34), c: 'rgba(255,255,255,0.9)', tab: true }], X, 330 + li * 46, 'left');
-      // legend: 2 columns so the panel stays below the tracers
-      var rowH = 64, n = s.putts.length, rows = Math.ceil(n / 2), bx = 48, bw = CW - 96, bh = rows * rowH + 36, by = 1236 - bh;
-      ctx.fillStyle = 'rgba(10,20,15,0.66)'; rr(ctx, bx, by, bw, bh, 30); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 2; rr(ctx, bx, by, bw, bh, 30); ctx.stroke();
+      var summary = (holed ? holed + ' holed · ' : '') + (holed ? 'closest ' : 'Closest ') + (close === 0 ? 'holed' : Math.round(close) + ' cm') + (tempo ? ' · tempo ' + tempo.toFixed(1) + ' : 1' : '');
+      var X = 48, PW = CW - 96, sl = wrap(ctx, summary, fnt(600, 34), PW - 64);
+      panel(ctx, X, 40, PW, 270 + sl.length * 46 - 30);
+      label(ctx, 'Putting session', X + 32, 98, 30, MUTED);
+      drawRuns(ctx, [{ t: s.putts.length + ' putts', f: fnt(700, 140, true), c: CHALK }], X + 32, 238, 'left');
+      for (var li = 0; li < sl.length; li++) drawRuns(ctx, [{ t: sl[li], f: fnt(600, 34), c: 'rgba(255,255,255,0.8)', tab: true }], X + 32, 296 + li * 46, 'left');
+      // scorecard grid: one cell per putt, two columns
+      var rowH = 70, n = s.putts.length, rows = Math.ceil(n / 2), bh = rows * rowH + 8, by = 1186 - bh;
+      panel(ctx, X, by, PW, bh);
+      ctx.fillStyle = RULE; ctx.fillRect(X + PW / 2 - 1, by + 14, 2, bh - 28);
+      for (var r = 1; r < rows; r++) ctx.fillRect(X + 24, by + 4 + r * rowH - 1, PW - 48, 2);
       sts.forEach(function (st, q) {
-        var col = q % 2, row = Math.floor(q / 2), cx = bx + 36 + col * (bw / 2), cy = by + 18 + row * rowH + 42, c = PALETTE[q % PALETTE.length];
-        ctx.fillStyle = c; ctx.beginPath(); ctx.arc(cx + 8, cy - 11, 9, 0, 7); ctx.fill();
-        var hd = st.out.headline.replace(' · ', ' ');
-        var px2 = fitPx(ctx, hd, 700, false, false, bw / 2 - 110, 30, 20);
-        drawRuns(ctx, [{ t: String(st.p.i), f: fnt(800, px2, false), c: 'rgba(255,255,255,0.6)', tab: true, gap: 14 }, { t: hd, f: fnt(700, px2, false), c: '#fff', tab: true }], cx + 30, cy, 'left');
+        var col = q % 2, row = Math.floor(q / 2), cx = X + 32 + col * (PW / 2), cy = by + 4 + row * rowH + rowH / 2;
+        ctx.fillStyle = st.tone === 'holed' ? FLAG : 'rgba(255,255,255,0.14)'; ctx.beginPath(); ctx.arc(cx + 17, cy, 17, 0, 7); ctx.fill();
+        ctx.font = fnt(700, 26, true); ctx.fillStyle = CHALK; ctx.textAlign = 'center'; ctx.fillText(String(st.p.i), cx + 17, cy + 9); ctx.textAlign = 'left';
+        var hd = headText(st.out);
+        var px2 = fitPx(ctx, hd, 700, true, PW / 2 - 130, 42, 22);
+        drawRuns(ctx, [{ t: hd, f: fnt(700, px2, true), c: CHALK, tab: true }], cx + 50, cy + px2 * 0.34, 'left');
       });
-      shadowOn(ctx, 12, 0.45); wordmark(ctx, X, 1300, 76, '#fff'); shadowOff(ctx);
-      drawRuns(ctx, [{ t: 'Stimp ' + f1(s.matStimp) + ' mat', f: fnt(600, 30), c: 'rgba(255,255,255,0.78)' }], CW - 72, 1296, 'right');
+      cardFooter(ctx, 'Stimp ' + f1(s.matStimp) + ' mat');
       return toBlob(b.c);
     });
   }
