@@ -48,6 +48,12 @@
     });
     return { v, url, buf, W: v.videoWidth, H: v.videoHeight, dur: v.duration };
   }
+  // Draw the current frame through a GPU snapshot: drawing a <video> straight into a readable canvas costs
+  // hundreds of ms per frame for HDR phone video; the snapshot costs a few ms. The live monitor draws the same way.
+  async function draw(g, v, ...args) {
+    let b = null; try { b = await createImageBitmap(v); } catch (e) { b = null; }
+    if (b) { g.drawImage(b, ...args); b.close(); } else g.drawImage(v, ...args);
+  }
   function seek(v, t) {
     return new Promise((res) => {
       let done = false;
@@ -218,7 +224,7 @@
     const frames = [], dt = 0.2;
     for (let t = 0.15; t < dur - 0.1; t += dt) {
       if (ctx.signal && ctx.signal.aborted) throw new Error('Cancelled');
-      await seek(v, t); g.drawImage(v, 0, 0, w, h);
+      await seek(v, t); await draw(g, v, 0, 0, w, h);
       const d = g.getImageData(0, 0, w, h).data;
       if (!ctx.tm) { ctx.tm = turfModel(d, w, h); ctx.score = makeScore(ctx.tm); }
       frames.push({ t, b: findBlobs(d, w, h, ctx.score, 0, 0, k, { minPix: 3, maxSide: Math.round(90 / k), turfChroma: ctx.tm.chroma }).filter((b) => b.d >= 7 && b.d <= 85 && b.turf >= 0.5) });
@@ -270,7 +276,7 @@
     const t0 = Math.max(0, cand.t0 - 1.6);
     for (let t = t0; t <= Math.min(tEnd, ctx.dur - 0.05); t += dt) {
       if (ctx.signal && ctx.signal.aborted) throw new Error('Cancelled');
-      await seek(v, t); g.drawImage(v, X0, Y0, w, h, 0, 0, w, h);
+      await seek(v, t); await draw(g, v, X0, Y0, w, h, 0, 0, w, h);
       frames.push({ t, b: findBlobs(g.getImageData(0, 0, w, h).data, w, h, ctx.score, X0, Y0, 1, { minPix: 12, maxSide: 90, turfChroma: ctx.tm.chroma }).filter((b) => b.turf >= 0.3) });
       prog((t - t0) / (tEnd - t0));
     }
@@ -332,7 +338,7 @@
     let prev = null; const E = [];
     for (let t = tImp - 1.5; t <= tImp + 0.05; t += 1 / 60) {
       if (ctx.signal && ctx.signal.aborted) throw new Error('Cancelled');
-      await seek(v, t); g.drawImage(v, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, w, h);
+      await seek(v, t); await draw(g, v, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, w, h);
       const dd = g.getImageData(0, 0, w, h).data;
       if (prev) { let e = 0; for (let i = 0; i < dd.length; i += 4) if (Math.abs(dd[i] - prev[i]) + Math.abs(dd[i + 1] - prev[i + 1]) + Math.abs(dd[i + 2] - prev[i + 2]) > 40) e++; E.push({ t: t - tImp, e }); }
       prev = new Uint8ClampedArray(dd);
@@ -425,10 +431,14 @@
     const { v, W, H: VH } = ctx, k = 2, w = Math.round(W / k), h = Math.round(VH / k);
     const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
     const stack = [];
-    for (const t of times) { await seek(v, t); g.drawImage(v, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, gr = new Float32Array(w * h); for (let i = 0; i < w * h; i++) gr[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; stack.push(gr); }
+    for (const t of times) { await seek(v, t); await draw(g, v, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, gr = new Float32Array(w * h); for (let i = 0; i < w * h; i++) gr[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; stack.push(gr); }
     // median of the frames: the golfer and moving balls fade, the room stays
     const gray = new Float32Array(w * h), tmp = new Float32Array(stack.length);
     for (let i = 0; i < w * h; i++) { for (let j = 0; j < stack.length; j++) tmp[j] = stack[j][i]; tmp.sort(); gray[i] = tmp[tmp.length >> 1]; }
+    return vpFromGray(gray, w, h, k);
+  }
+  // vanishing point of the receding straight edges in a (median) gray image at 1/k scale; result in full-res pixels
+  function vpFromGray(gray, w, h, k) {
     const segs = segments(gray, w, h).filter((s) => { const a = Math.abs(Math.atan2(s.uy, s.ux)) % Math.PI, fromH = Math.min(a, Math.PI - a); return fromH > (3 * Math.PI) / 180 && fromH < (65 * Math.PI) / 180; });
     if (segs.length < 6) return null;
     const inl = (s, px, py) => { const dx = px - s.x, dy = py - s.y, dl = Math.hypot(dx, dy); if (dl < 1) return false; return Math.abs(dx * s.uy - dy * s.ux) / dl < Math.sin((1.5 * Math.PI) / 180); };
@@ -480,19 +490,27 @@
     const yTop = Math.max(0, Math.round(Math.min(...putts.map((p) => Math.min(...p.path.map((q) => q.y)))) - 120));
     const yBot = Math.min(VH, Math.round(Math.max(...putts.map((p) => p.addr.y)) - 20));
     if (yBot - yTop < 20) return null;
-    g.drawImage(v, 0, yTop, W, yBot - yTop, 0, 0, W, yBot - yTop);
-    const img = g.getImageData(0, 0, W, yBot - yTop).data;
+    await draw(g, v, 0, yTop, W, yBot - yTop, 0, 0, W, yBot - yTop);
+    return pickTarget(targetBlobs(g.getImageData(0, 0, W, yBot - yTop).data, W, yBot - yTop, yTop, ctx.score), putts, cal);
+  }
+  function targetBlobs(img, W, hh, yTop, score) {
+    const yBot = yTop + hh;
     // a white target disc on a mat, or a real cup on a green: a hole reads as a dark, flat ellipse in the turf
-    const blobs = findBlobs(img, W, yBot - yTop, ctx.score, 0, yTop, 1, { minPix: 25, maxSide: 260 }).map((b) => Object.assign(b, { kind: 'disc' }));
+    const blobs = findBlobs(img, W, yBot - yTop, score, 0, yTop, 1, { minPix: 25, maxSide: 260 }).map((b) => Object.assign(b, { kind: 'disc' }));
     const lums = []; for (let i = 0; i < img.length; i += 4 * 7) { const r = img[i], gg = img[i + 1], b = img[i + 2]; if (gg > r && gg > b) lums.push(0.299 * r + 0.587 * gg + 0.114 * b); }
     if (lums.length > 50) {
       const tl = median(lums);
       const dark = (r, gg, b) => clamp((0.62 * tl - (0.299 * r + 0.587 * gg + 0.114 * b)) / (0.22 * tl), 0, 1);
       for (const b of findBlobs(img, W, yBot - yTop, dark, 0, yTop, 1, { minPix: 25, maxSide: 260 })) blobs.push(Object.assign(b, { kind: 'cup' }));
     }
+    return blobs;
+  }
+  function pickTarget(blobs, putts, cal) {
+    const G2 = projector(cal);
     const expD = (x, y) => { const p = G2(x, y), R = Math.hypot(p[0], p[1], cal.hc); return (cal.f * D) / R; };
     const cands = [];
     for (const b of blobs) {
+      if (((b.y - cal.cy) / cal.f) * Math.cos(cal.th) + Math.sin(cal.th) <= 0.02) continue; // above the horizon: not on the ground
       const e = expD(b.x, b.y), ratio = b.bw / e;
       if (ratio < 1.6 || ratio > 4.5 || b.bh > 0.75 * b.bw) continue;
       // putts aimed at it: mean lateral miss of each putt's start line extended to this point
@@ -502,6 +520,21 @@
     }
     cands.sort((a, b) => a.miss - b.miss);
     return cands.length && cands[0].miss < 0.6 ? cands[0] : null;
+  }
+
+  // one putt as the app sees it (offline analysis and the live monitor)
+  function puttOut(p, m, P, matStimp, i) {
+    const aEq = (1.8288 * 1.8288) / (2 * matStimp * FT);
+    return {
+      i: i + 1, tImpact: p.tImpact, heard: p.heard, tBack: p.tempo ? p.tImpact + p.tempo.tBack : null, tTop: p.tempo ? p.tImpact + p.tempo.tTop : null, tRest: p.tImpact + m.tRest,
+      v0: m.v0, v0Sim: H.physics && H.physics.rollSpeed ? H.physics.rollSpeed({ stimp: matStimp }, m.roll) : Math.sqrt(2 * aEq * m.roll), startDeg: m.startDeg != null ? m.startDeg : null, lengthFt: m.length != null ? m.length / FT : null,
+      rollFt: m.roll / FT, roll10Ft: (m.roll / FT) * (10 / matStimp),
+      aheadFt: m.ahead != null ? m.ahead / FT : null, restAheadFt: m.restAhead != null ? m.restAhead / FT : null, rightCm: m.right != null ? m.right * 100 : null,
+      atTarget: m.atTarget || null, stoppedBy: m.stoppedBy,
+      tempo: p.tempo ? { backMs: p.tempo.backMs, downMs: p.tempo.downMs, ratio: p.tempo.ratio } : null,
+      quality: { tracked: p.path.length, fitMm: isFinite(m.fitRms) ? +(m.fitRms * 1000).toFixed(1) : null, heard: p.heard },
+      addr: p.addr, addrGround: P.A0, path: p.path.slice(0, P.sm.length).map((q) => ({ t: +q.t.toFixed(4), x: +q.x.toFixed(1), y: +q.y.toFixed(1), d: +q.d.toFixed(1) })), ground: m.ground,
+    };
   }
 
   /* ---------------------------------------------------------------- per putt */
@@ -681,20 +714,8 @@
         notes.push('Scale set from your putt length.');
       }
       ms = preps.map((P) => measure(P, M, cal, target));
-      const matStimp = stopDist(1.8288, M) / FT, aEq = (1.8288 * 1.8288) / (2 * matStimp * FT);
-      const putts = raw.map((p, i) => {
-        const m = ms[i];
-        return {
-          i: i + 1, tImpact: p.tImpact, heard: p.heard, tBack: p.tempo ? p.tImpact + p.tempo.tBack : null, tTop: p.tempo ? p.tImpact + p.tempo.tTop : null, tRest: p.tImpact + m.tRest,
-          v0: m.v0, v0Sim: H.physics && H.physics.rollSpeed ? H.physics.rollSpeed({ stimp: matStimp }, m.roll) : Math.sqrt(2 * aEq * m.roll), startDeg: m.startDeg != null ? m.startDeg : null, lengthFt: m.length != null ? m.length / FT : null,
-          rollFt: m.roll / FT, roll10Ft: (m.roll / FT) * (10 / matStimp),
-          aheadFt: m.ahead != null ? m.ahead / FT : null, restAheadFt: m.restAhead != null ? m.restAhead / FT : null, rightCm: m.right != null ? m.right * 100 : null,
-          atTarget: m.atTarget || null, stoppedBy: m.stoppedBy,
-          tempo: p.tempo ? { backMs: p.tempo.backMs, downMs: p.tempo.downMs, ratio: p.tempo.ratio } : null,
-          quality: { tracked: p.path.length, fitMm: isFinite(m.fitRms) ? +(m.fitRms * 1000).toFixed(1) : null, heard: p.heard },
-          addr: p.addr, addrGround: preps[i].A0, path: p.path.slice(0, preps[i].sm.length).map((q) => ({ t: +q.t.toFixed(4), x: +q.x.toFixed(1), y: +q.y.toFixed(1), d: +q.d.toFixed(1) })), ground: m.ground,
-        };
-      });
+      const matStimp = stopDist(1.8288, M) / FT;
+      const putts = raw.map((p, i) => puttOut(p, ms[i], preps[i], matStimp, i));
       const lensMMv = lens || 26;
       return finish({
         camera: { fpx: Math.round(cal.f), heightM: +(cal.hc + D / 2).toFixed(3), pitchDeg: +((-cal.th * 180) / Math.PI).toFixed(1), lensMM: lensMMv, sizeRmsPct: +(cal.rms * 100).toFixed(1), scaleKnown: !!(opts.knownLengthFt && target), tiltFrom: useHz ? 'horizon' : useTilt ? 'phone sensor' : 'ball sizes', horizonY: hz ? +hz.y.toFixed(1) : null },
@@ -711,5 +732,5 @@
     }
   }
 
-  H.track = { analyse, _: { open, coarse, fine, energy, lensMM, audioClicks, calibrate, heightFor, horizon, segments, projector, tempoFrom, makeScore, turfModel, prep, fitMat, measure, stopDist, speedFor, findTarget } };
+  H.track = { analyse, _: { open, coarse, fine, energy, lensMM, audioClicks, calibrate, heightFor, horizon, segments, projector, tempoFrom, makeScore, turfModel, prep, fitMat, measure, stopDist, speedFor, findTarget, findBlobs, vpFromGray, targetBlobs, pickTarget, puttOut, D, FT, CUP } };
 })(typeof window !== 'undefined' ? window : globalThis);

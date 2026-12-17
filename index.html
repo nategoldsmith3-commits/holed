@@ -155,14 +155,14 @@
     var bust = stub ? '?v=' + Date.now() : '';
     var list = stub
       ? ['sound.js', 'test/engine-stub.js', 'app.js']
-      : ['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js', 'sound.js', 'physics.js', 'levels.js', 'coach.js', 'plan.js', 'vision.js', 'track.js', 'share.js', 'capture.js', 'studio.js', 'engine.js', 'app.js'];
+      : ['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js', 'sound.js', 'physics.js', 'levels.js', 'coach.js', 'plan.js', 'vision.js', 'track.js', 'live.js', 'share.js', 'capture.js', 'studio.js', 'engine.js', 'app.js'];
     var H = (window.Holed = window.Holed || {});
     H.loadErrors = [];
     list.forEach(function (src) {
       var s = document.createElement('script');
       s.src = /^https?:/.test(src) ? src : src + bust;
       s.async = false;
-      s.onerror = function () { if (['vision.js', 'share.js', 'capture.js'].indexOf(src) < 0) H.loadErrors.push(src); };
+      s.onerror = function () { if (['vision.js', 'live.js', 'share.js', 'capture.js'].indexOf(src) < 0) H.loadErrors.push(src); };
       document.body.appendChild(s);
     });
   })();

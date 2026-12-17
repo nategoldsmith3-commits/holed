@@ -142,7 +142,7 @@
     const d = drillById(drillId), sc = scoreDrill(d, s);
     const row = { at: Date.now(), n: P.length, made: P.filter((p) => p.atTarget && p.atTarget.drops).length, mph: +(mean(P.map((p) => p.v0)) * MPH).toFixed(2),
       startSd: sd(st) != null ? +sd(st).toFixed(2) : null, paceFt: ah.length ? +mean(ah).toFixed(2) : null, tempo: tr.length ? +mean(tr).toFixed(2) : null,
-      lengthFt: P[0].lengthFt ? +P[0].lengthFt.toFixed(1) : null, stimp: s.matStimp || null, drill: d.id, drillLine: sc ? sc.line : null, plot: plotData(s) };
+      lengthFt: P[0].lengthFt ? +P[0].lengthFt.toFixed(1) : null, stimp: s.matStimp || null, mat: s.mat && s.mat.a0 ? { a0: s.mat.a0, k: s.mat.k } : null, drill: d.id, drillLine: sc ? sc.line : null, plot: plotData(s) };
     const h = history(); h.unshift(row); h.slice(3).forEach((r) => { delete r.plot; }); store.set(HIST, h.slice(0, 60));
   }
 
@@ -299,36 +299,66 @@
     return { stop() { stopped = true; cancelAnimationFrame(raf); video.pause(); } };
   }
 
-  /* ---------------------------------------------------------------- record (in-app camera) */
+  /* ---------------------------------------------------------------- record: the live putting monitor */
+  // The camera runs, every putt is measured as it rolls (H.live), and the numbers land about half a second
+  // after impact. Done opens the full report at once from those measurements; no waiting on a video analysis.
   async function record(opts = {}) {
     if (!(H.capture && H.capture.supported && H.capture.supported())) throw new Error('camera unavailable');
     const d = drillById(opts.drill);
     const root = el('section', 'studio st-camera');
     root.innerHTML = `<div class="st-cam"><video playsinline muted></video><div class="st-guide"></div></div>
-      <div class="st-cam-top"><button class="st-pill st-back" type="button">Close</button><p class="st-cam-info">Starting camera</p></div>
-      <div class="st-cam-bar"><p class="st-cam-tip">${d.id === 'free' ? 'Hit as many putts as you like.' : d.name + ': ' + d.how}</p><button class="st-recbtn" type="button" aria-label="Record"><i></i></button><p class="st-cam-time">0:00</p></div>`;
+      <div class="st-cam-top"><button class="st-pill st-back" type="button">Close</button><p class="st-cam-state">Starting camera</p><p class="st-cam-info"></p></div>
+      <div class="st-mon" hidden><p class="st-mon-n"></p><div class="st-mon-grid"><div><small>Ball speed</small><b data-k="v">–</b></div><div><small>Start line</small><b data-k="s">–</b></div><div><small>Pace</small><b data-k="p">–</b></div></div><p class="st-mon-sub"></p></div>
+      <div class="st-cam-bar"><p class="st-cam-tip">${d.id === 'free' ? 'Tap to start. Putt as many as you like; each one is measured as it rolls.' : d.name + ': ' + d.how}</p><button class="st-recbtn" type="button" aria-label="Start"><i></i></button><p class="st-cam-time">0:00</p></div>`;
     document.body.appendChild(root); void root.offsetWidth; root.classList.add('open');
-    const $ = (q) => root.querySelector(q);
+    const $ = (q) => root.querySelector(q), video = $('video');
     if (H.capture.askMotion) { try { await H.capture.askMotion(); } catch (e) { /* tilt is optional */ } }
     let cam;
-    try { cam = await H.capture.start($('video'), { onStatus: (m) => { $('.st-cam-info').textContent = m; } }); }
+    try { cam = await H.capture.start(video, { onStatus: (m) => { $('.st-cam-state').textContent = m; } }); }
     catch (e) { root.remove(); throw e; }
     const inf = cam.info || {};
     $('.st-cam-info').textContent = [inf.frameRate ? Math.round(inf.frameRate) + ' fps' : '', inf.height ? Math.min(inf.width, inf.height) + 'p' : ''].filter(Boolean).join(' · ');
+    $('.st-cam-state').textContent = 'Set up, then tap start';
     if (H.capture.guide) H.capture.guide($('.st-guide'), cam);
-    let rec = false, tStart = 0, timer = 0;
-    const done = (fn) => { clearInterval(timer); try { cam.close(); } catch (e) { /* closed */ } root.classList.remove('open'); setTimeout(() => root.remove(), 320); if (fn) fn(); };
+    let rec = false, tStart = 0, timer = 0, mon = null, t0 = 0, count = 0, pend = false;
+    const done = (fn) => { clearInterval(timer); if (mon) mon.stop(); try { cam.close(); } catch (e) { /* closed */ } root.classList.remove('open'); setTimeout(() => root.remove(), 320); if (fn) fn(); };
+    const show = (p, final) => {
+      const box = $('.st-mon'); box.hidden = false; box.classList.toggle('holed', !!(p.atTarget && p.atTarget.drops));
+      $('.st-mon-n').textContent = 'Putt ' + count + (final ? '' : ' · rolling');
+      $('[data-k="v"]').innerHTML = (p.v0 * MPH).toFixed(1) + '<em>mph</em>';
+      $('[data-k="s"]').textContent = fmtDeg(p.startDeg);
+      $('[data-k="p"]').textContent = final ? fmtPace(p.aheadFt) : '…';
+      $('.st-mon-sub').textContent = final ? (p.atTarget && p.atTarget.drops ? 'Holed' : p.atTarget ? 'Missed ' + (p.atTarget.offsetCm > 0 ? 'right' : 'left') + ', ' + Math.abs(p.atTarget.offsetCm).toFixed(0) + ' cm · ' + fmtFt(p.aheadFt) : fmtFt(p.aheadFt)) : '';
+    };
     $('.st-back').onclick = () => done(opts.onClose);
     $('.st-recbtn').onclick = async () => {
       if (!rec) {
-        rec = true; root.classList.add('recording'); cam.record(); tStart = Date.now();
+        rec = true; root.classList.add('recording'); cam.record(); tStart = Date.now(); t0 = performance.now();
         timer = setInterval(() => { const sec = Math.floor((Date.now() - tStart) / 1000); $('.st-cam-time').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }, 250);
+        if (H.live) {
+          const last = history().find((r) => r.mat);
+          mon = H.live.monitor(video, {
+            lensMM: 26, tilt: () => cam.tilt(), mat: last ? last.mat : null,
+            clock: (meta, now) => ((meta.captureTime || meta.expectedDisplayTime || now) - t0) / 1000,
+            onEvent: (e) => {
+              if (e.type === 'status') $('.st-cam-state').textContent = e.text === 'Set a ball' ? 'Looking for a ball' : e.text;
+              if (e.type === 'launch') pend = true; // counted once it proves to be a real putt
+              if ((e.type === 'fast' || e.type === 'putt') && pend) { count++; pend = false; }
+              if (e.type === 'fast') show(e.putt, false);
+              if (e.type === 'putt') show(e.putt, true);
+            },
+          });
+        }
         return;
       }
       rec = false; root.classList.remove('recording');
+      const live = mon ? mon.session() : null;
       const r = await cam.stop();
       done();
-      const s = await analyse(URL.createObjectURL(r.blob), { tiltDeg: r.tiltDeg, fps: r.fps });
+      const url = URL.createObjectURL(r.blob);
+      let s;
+      if (live && live.putts.length) s = Object.assign(live, { video: { url, width: r.width, height: r.height, duration: r.durationS, el: null } });
+      else s = await analyse(url, { tiltDeg: r.tiltDeg, fps: r.fps }); // nothing caught live: fall back to the full video analysis
       if (!s.putts.length) { if (opts.onEmpty) opts.onEmpty(s); return; }
       remember(s, d.id); open(s, opts);
     };
